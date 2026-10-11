@@ -41,15 +41,13 @@ def test_only_wasserstein_still_takes_arrays_and_they_are_capped():
 def test_mann_whitney_and_welch_run_in_sql_on_full_arrays():
     sql = _sql()
     query = sql[sql.index("ASSERT") :]
-    assert "MannWhitneyResults AS (" in query and "WelchResults AS (" in query
-    # average ranks with ties and the tie correction
-    assert "before + (t + 1) / 2" in query
-    assert "t * (CAST(t AS FLOAT64) * t - 1)" in query or "(CAST(t AS FLOAT64) * t - 1)" in query
-    # Welch from full-data moments through the scalar UDF
-    assert "welch_from_moments(" in query and "VAR_SAMP(" in query
-    # TestValues unnests the full arrays, never capped ones
-    tv = query[query.index("TestValues AS (") : query.index("RankSums AS (")]
-    assert "capped(" not in tv and tv.count("UNNEST(") == 8
+    for fn, n in (("mann_whitney_sql", 4), ("welch_sql", 3)):
+        calls = _call_args(query, fn)
+        assert len(calls) == n, fn
+        for args in calls:
+            assert "capped(" not in args and re.search(r"current_\w+_array", args), args
+    assert "CREATE TEMP FUNCTION mann_whitney_sql" in sql and "before + (t + 1) / 2" in sql
+    assert "CREATE TEMP FUNCTION welch_sql" in sql and "VAR_SAMP(" in sql
 
 
 def test_arrays_are_built_in_hash_order_so_a_prefix_is_a_random_sample():

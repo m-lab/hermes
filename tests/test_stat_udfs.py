@@ -162,7 +162,12 @@ def test_step_02_inlines_the_repo_udfs_not_the_shared_routines():
     from hermes.sql import loader
 
     sql = paths.query_path("02_detect_anomalies_union.sql").read_text(encoding="utf-8")
-    assert set(loader.required_udfs(sql)) >= {"welch_from_moments", "wasserstein_permutation_test"}
+    assert set(loader.required_udfs(sql)) >= {
+        "welch_from_moments",
+        "welch_sql",
+        "mann_whitney_sql",
+        "wasserstein_permutation_test",
+    }
     code = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     assert "hermes.welchs_t_test" not in code
     assert "hermes.mann_whitney_u_test" not in code
