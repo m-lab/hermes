@@ -1,7 +1,6 @@
 --------------------------------------------------------------------------------
 -- @requires-udf: wasserstein_permutation_test
--- @requires-udf: welch_t_test
--- @requires-udf: mann_whitney_u
+-- @requires-udf: welch_from_moments
 -- HERMES (union): anomaly detection only (no topology joins)
 --
 -- Input:  `mlab-collaboration.${DS}.merged_download_upload`
@@ -19,11 +18,14 @@
 -- Bounded statistics. The JS UDFs below used to receive every test in a group: a
 -- 7-day baseline of 170k-270k values for the largest groups (AS29465/los02,
 -- AS55836/del02), which exhausted BigQuery's JS UDF memory and failed the WHOLE
--- date (12 backfill dates dropped). Each UDF now gets at most stats_cap() values
--- per side: a deterministic simple random sample, because every array below is
--- aggregated in FARM_FINGERPRINT(test id) order and capped() keeps a prefix.
--- Medians, anomaly ratios, sample-count gates and loss fractions still read the
--- full arrays. The cap binds for ~0.05% of groups (~100-165/day).
+-- date (12 backfill dates dropped). Mann-Whitney and Welch now run in SQL on the
+-- FULL data (MannWhitneyResults / WelchResults: rank sums and moments), so they
+-- are exact at any group size. Only the Wasserstein permutation test still runs
+-- on arrays in JS; it gets at most stats_cap() values per side, a deterministic
+-- simple random sample, because every array below is aggregated in
+-- FARM_FINGERPRINT(test id) order and capped() keeps a prefix. Medians, anomaly
+-- ratios, sample-count gates and loss fractions still read the full arrays. The
+-- cap binds for ~0.05% of groups (~100-165/day).
 CREATE TEMP FUNCTION stats_cap() AS (20000);
 -- Wasserstein permutations, p = (c+1)/(B+1). The permutation p-value is a Monte Carlo
 -- estimate; groups near p = 0.05 flip with the seed. Measured on 2026-10-09: at B = 199
@@ -33,6 +35,17 @@ CREATE TEMP FUNCTION w1_permutations() AS (999);
 CREATE TEMP FUNCTION capped(a ARRAY<FLOAT64>) AS (
   ARRAY(SELECT x FROM UNNEST(a) AS x WITH OFFSET o WHERE o < stats_cap() ORDER BY o)
 );
+-- Normal CDF via the Abramowitz-Stegun 7.1.26 erf, the same polynomial the old
+-- mann_whitney_u UDF used, so p-values match it to floating-point precision.
+-- IEEE_DIVIDE keeps JS semantics (Inf/NaN) where the UDF divided by zero.
+CREATE TEMP FUNCTION erf_as(x FLOAT64) AS (
+  IF(x >= 0, 1, -1) * (1 - (((((1.061405429 * IEEE_DIVIDE(1, 1 + 0.3275911 * ABS(x))
+    - 1.453152027) * IEEE_DIVIDE(1, 1 + 0.3275911 * ABS(x)) + 1.421413741)
+    * IEEE_DIVIDE(1, 1 + 0.3275911 * ABS(x)) - 0.284496736)
+    * IEEE_DIVIDE(1, 1 + 0.3275911 * ABS(x)) + 0.254829592)
+    * IEEE_DIVIDE(1, 1 + 0.3275911 * ABS(x)) * EXP(-x * x)))
+);
+CREATE TEMP FUNCTION normal_cdf_as(x FLOAT64) AS ((1 + erf_as(x / SQRT(2))) / 2);
 -- Per-group, per-metric RNG seed for the permutation test, independent of the data.
 CREATE TEMP FUNCTION w1_seed(asn INT64, city STRING, site STRING, ipv STRING, metric STRING) AS (
   FARM_FINGERPRINT(CONCAT(IFNULL(CAST(asn AS STRING), ''), '|', IFNULL(city, ''), '|',
@@ -701,6 +714,98 @@ CandidateGroups AS (
     ARRAY_LENGTH(current_rtt_array) > 2
     AND ARRAY_LENGTH(baseline_rtt_array) > 2
 ),
+-- Mann-Whitney U and Welch in SQL on the full arrays. Unnesting the very arrays
+-- the JS UDFs used guarantees identical inputs. Side 1 = current day, side 2 =
+-- baseline, matching the argument order of the old array UDF calls.
+TestValues AS (
+  SELECT src_asn, src_city, dst_site, ip_version, 'rtt' AS metric, 1 AS is_current, x
+  FROM CandidateGroups, UNNEST(current_rtt_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'rtt', 0, x
+  FROM CandidateGroups, UNNEST(baseline_rtt_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'download', 1, x
+  FROM CandidateGroups, UNNEST(current_throughput_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'download', 0, x
+  FROM CandidateGroups, UNNEST(baseline_throughput_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'upload', 1, x
+  FROM CandidateGroups, UNNEST(current_upload_throughput_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'upload', 0, x
+  FROM CandidateGroups, UNNEST(baseline_upload_throughput_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'loss_severity', 1, x
+  FROM CandidateGroups, UNNEST(current_positive_loss_array) AS x
+  UNION ALL
+  SELECT src_asn, src_city, dst_site, ip_version, 'loss_severity', 0, x
+  FROM CandidateGroups, UNNEST(baseline_positive_loss_array) AS x
+),
+
+-- Average ranks with ties: a value shared by t observations, preceded by `before`
+-- observations, gets rank before + (t + 1) / 2. Ranks are half-integers and every
+-- sum stays far below 2^53, so R1 is exact in FLOAT64 regardless of summation order.
+RankSums AS (
+  SELECT
+    src_asn, src_city, dst_site, ip_version, metric,
+    CAST(SUM(c) AS FLOAT64) AS n1,
+    CAST(SUM(t - c) AS FLOAT64) AS n2,
+    SUM(c * (before + (t + 1) / 2)) AS r1,
+    SUM(CAST(t AS FLOAT64) * (CAST(t AS FLOAT64) * t - 1)) AS tie_correction
+  FROM (
+    SELECT
+      *,
+      SUM(t) OVER (
+        PARTITION BY src_asn, src_city, dst_site, ip_version, metric
+        ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+      ) - t AS before
+    FROM (
+      SELECT src_asn, src_city, dst_site, ip_version, metric, x,
+        COUNT(*) AS t, SUM(is_current) AS c
+      FROM TestValues
+      GROUP BY src_asn, src_city, dst_site, ip_version, metric, x
+    )
+  )
+  GROUP BY src_asn, src_city, dst_site, ip_version, metric
+),
+
+-- Same formulas as the old mann_whitney_u UDF: U = min(U1, U2), continuity-corrected
+-- Z = min(0, U - meanU + 0.5) / stdU with tie correction, two-sided normal p.
+MannWhitneyResults AS (
+  SELECT
+    src_asn, src_city, dst_site, ip_version, metric,
+    IF(n1 < 1 OR n2 < 1, NULL, STRUCT(
+      u AS U,
+      IEEE_DIVIDE(LEAST(0, u - mean_u + 0.5), std_u) AS Z,
+      2 * (1 - normal_cdf_as(ABS(IEEE_DIVIDE(LEAST(0, u - mean_u + 0.5), std_u)))) AS p_value,
+      mean_u AS meanU,
+      std_u AS stdU
+    )) AS mw
+  FROM (
+    SELECT
+      *,
+      LEAST(u1, n1 * n2 - u1) AS u,
+      (n1 * n2) / 2 AS mean_u,
+      SQRT((n1 * n2 / 12) * ((n1 + n2 + 1)
+        - IEEE_DIVIDE(tie_correction, (n1 + n2) * (n1 + n2 - 1)))) AS std_u
+    FROM (SELECT *, n1 * n2 + (n1 * (n1 + 1)) / 2 - r1 AS u1 FROM RankSums)
+  )
+),
+
+-- Welch from full-data moments; welch_from_moments is a scalar JS UDF (no arrays).
+WelchResults AS (
+  SELECT
+    src_asn, src_city, dst_site, ip_version, metric,
+    welch_from_moments(
+      COUNTIF(is_current = 1), AVG(IF(is_current = 1, x, NULL)), VAR_SAMP(IF(is_current = 1, x, NULL)),
+      COUNTIF(is_current = 0), AVG(IF(is_current = 0, x, NULL)), VAR_SAMP(IF(is_current = 0, x, NULL))
+    ) AS welch
+  FROM TestValues
+  WHERE metric IN ('rtt', 'download', 'upload')
+  GROUP BY src_asn, src_city, dst_site, ip_version, metric
+),
+
 StatisticalTestsResults AS (
   SELECT
     src_asn,
@@ -708,8 +813,8 @@ StatisticalTestsResults AS (
     dst_site,
     ip_version,
 
-    mann_whitney_u(capped(current_rtt_array), capped(baseline_rtt_array)) AS mann_whitney,
-    welch_t_test(capped(current_rtt_array), capped(baseline_rtt_array)) AS t_test_result,
+    mw_rtt.mw AS mann_whitney,
+    w_rtt.welch AS t_test_result,
     ARRAY_LENGTH(current_rtt_array) AS current_number_of_measurements,
     ARRAY_LENGTH(baseline_rtt_array) AS baseline_number_of_measurements,
     -- Upload availability is only ~54% of paired download rows.  The RTT-shaped
@@ -720,26 +825,18 @@ StatisticalTestsResults AS (
     ARRAY_LENGTH(baseline_upload_throughput_array) AS baseline_upload_sample_count,
     current_rtt_stddev,
 
-    mann_whitney_u(
-      capped(current_throughput_array), capped(baseline_throughput_array)
-    ) AS mann_whitney_throughput,
+    mw_dl.mw AS mann_whitney_throughput,
 
-    welch_t_test(
-      capped(current_throughput_array), capped(baseline_throughput_array)
-    ) AS t_test_result_throughput,
+    w_dl.welch AS t_test_result_throughput,
 
     wasserstein_permutation_test(
       capped(current_throughput_array), capped(baseline_throughput_array), w1_permutations(),
       w1_seed(src_asn, src_city, dst_site, ip_version, 'download')
     ) AS wasserstein_throughput_result,
 
-    mann_whitney_u(
-      capped(current_upload_throughput_array), capped(baseline_upload_throughput_array)
-    ) AS mann_whitney_upload_throughput,
+    mw_ul.mw AS mann_whitney_upload_throughput,
 
-    welch_t_test(
-      capped(current_upload_throughput_array), capped(baseline_upload_throughput_array)
-    ) AS t_test_result_upload_throughput,
+    w_ul.welch AS t_test_result_upload_throughput,
 
     wasserstein_permutation_test(
       capped(current_upload_throughput_array), capped(baseline_upload_throughput_array), w1_permutations(),
@@ -788,10 +885,7 @@ StatisticalTestsResults AS (
     CASE
       WHEN ARRAY_LENGTH(current_positive_loss_array) >= 5
        AND ARRAY_LENGTH(baseline_positive_loss_array) >= 5
-      THEN mann_whitney_u(
-        capped(current_positive_loss_array),
-        capped(baseline_positive_loss_array)
-      )
+      THEN mw_loss.mw
       ELSE NULL
     END AS mann_whitney_loss_severity,
 
@@ -823,6 +917,20 @@ StatisticalTestsResults AS (
     ) AS anomaly_ratio_upload_throughput
 
   FROM CandidateGroups
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM MannWhitneyResults WHERE metric = 'rtt') mw_rtt
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM MannWhitneyResults WHERE metric = 'download') mw_dl
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM MannWhitneyResults WHERE metric = 'upload') mw_ul
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM MannWhitneyResults WHERE metric = 'loss_severity') mw_loss
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM WelchResults WHERE metric = 'rtt') w_rtt
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM WelchResults WHERE metric = 'download') w_dl
+    USING (src_asn, src_city, dst_site, ip_version)
+  LEFT JOIN (SELECT * EXCEPT (metric) FROM WelchResults WHERE metric = 'upload') w_ul
+    USING (src_asn, src_city, dst_site, ip_version)
 ),
 
 CurrentDayAggregatedBase AS (
