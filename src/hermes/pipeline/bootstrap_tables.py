@@ -31,6 +31,12 @@ DDL_FILES = [
     "add_upload_anomaly_columns.sql",
     # Step 01 appends upload_id positionally, so the column must exist first.
     "add_upload_id_column.sql",
+    # as_contribution attribution (step 06): the hop cache it reads, the reasons it
+    # writes for groups it cannot localize, and the step-07 column those reasons fill.
+    # The column must exist before step 07 names it in its INSERT list.
+    "create_forward_hops_daily.sql",
+    "create_unattributed_reasons.sql",
+    "add_unattributed_reason_column.sql",
     # Stable nested compatibility interface over the legacy physical table.
     # Published into ``source_dataset`` -- see create_events_enriched.sql.
     "create_events_enriched.sql",

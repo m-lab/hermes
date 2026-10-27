@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS `mlab-collaboration.${DS}.events_explained_daily`
   anomaly_ratio_upload_throughput FLOAT64,
   upload_anomaly_sites INT64,
   total_anomalous_sites_all_signals INT64,
-  anomaly_signals ARRAY<STRING>
+  anomaly_signals ARRAY<STRING>,
+  -- Why an unresolved group has no culprit (as_contribution attribution). Appended
+  -- last to match add_unattributed_reason_column.sql and step 07's INSERT list.
+  unattributed_reason STRING
 )
 PARTITION BY partition_date;

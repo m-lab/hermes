@@ -19,6 +19,7 @@ import datetime as _dt
 import logging
 import math
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -33,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ID = "mlab-collaboration"
 DEFAULT_DATASET = "hermes_union"
-_DATASET_SCOPED_QUERY_TABLES = ("events_with_as_and_geoloc",)
+_DATASET_SCOPED_QUERY_TABLES = ("events_with_as_and_geoloc", "forward_hops_daily")
 
 
 def _dataset_table(
@@ -170,64 +171,126 @@ def _deterministic_mode(values: pd.Series):
 OUTPUT_TABLE = _dataset_table("correlation_hyperedges_tomography_v2")
 
 
-def attribute_unexplained(
+#: Days of baseline traceroutes the as_contribution attribution compares against.
+AS_CONTRIBUTION_BASELINE_DAYS = 7
+
+
+def ensure_forward_hops(
     client,
-    day_str: str,
-    explained_pairs: set[str],
-    anomalous_pairs: set[str],
+    day: _dt.date,
     *,
     project_id: str = PROJECT_ID,
     dataset: str = DEFAULT_DATASET,
-) -> list[dict]:
-    """Path-local culprits for ANOMALOUS src_dst_pairs not covered by set-cover.
+) -> None:
+    """Fill forward_hops_daily for ``day`` and its baseline window where missing.
 
-    `anomalous_pairs` bounds attribution to the day's anomalous groups only — without
-    it, the hops query (which carries every measurement's path) would emit a culprit
-    for tens of thousands of non-anomalous pairs.
+    Each events_with_as_and_geoloc partition is scanned once, the first time any
+    date needs it, instead of once per date that uses it as baseline.
     """
-    from hermes.pipeline.path_local_attribution import localize_on_path
+    table = _dataset_table("forward_hops_daily", project_id=project_id, dataset=dataset)
+    for k in range(AS_CONTRIBUTION_BASELINE_DAYS, -1, -1):
+        d = (day - timedelta(days=k)).strftime("%Y-%m-%d")
+        if step_already_done(client, table, d):
+            continue
+        logger.info(f"  [as_contribution] caching forward hops for {d}")
+        sql = _load_dataset_query(
+            "06_forward_hops_cache_union.sql", {"DAY": d}, project_id=project_id, dataset=dataset
+        )
+        client.query(sql).result()
 
-    targets = anomalous_pairs - explained_pairs
+
+def attribute_unexplained_as_contribution(
+    client,
+    day_str: str,
+    targets: set[str],
+    *,
+    project_id: str = PROJECT_ID,
+    dataset: str = DEFAULT_DATASET,
+) -> dict[str, dict]:
+    """Per-AS contribution attribution for anomalous groups the set-cover left unexplained.
+
+    Returns ``{src_dst_pair: result}``; a result is either a localized culprit or
+    ``{"reason": <unattributed_reason>}`` (see :mod:`as_contribution_attribution`).
+    """
+    from hermes.pipeline import as_contribution_attribution as ac
+
     if not targets:
-        return []
+        return {}
+    day = _dt.date.fromisoformat(day_str)
+    ensure_forward_hops(client, day, project_id=project_id, dataset=dataset)
     sql = _load_dataset_query(
-        "06_correlation_tomography_unexplained_hops_union.sql",
+        "06_as_contribution_hops_union.sql",
         {"DAY": day_str},
         project_id=project_id,
         dataset=dataset,
     )
-    hops_df = _read_df(client.query(sql))
-    if hops_df.empty:
-        return []
-    rows: list[dict] = []
-    for sdp, g in hops_df.groupby("src_dst_pair"):
-        if sdp not in targets:
-            continue
-        # prefer forward; fall back to reverse
-        for src in ("forward", "reverse"):
-            hops = g[g["information_source"] == src].to_dict("records")
-            seg = localize_on_path(hops)
-            if seg:
-                rows.append(
-                    _sanitize_for_json(
-                        {
-                            "canonical_edge": f"{seg['from_node']} - {seg['to_node']}",
-                            "day": day_str,
-                            "partition_date": day_str,
-                            "information_source": src,
-                            "is_interdomain": "undetermined",
-                            "attribution_method": "path_local",
-                            "confidence_tier": "path_local",
-                            "reason": seg["reason"],
-                            "anomalous_src_dst_pairs_impacted": [sdp],
-                            "src_dst_pairs_impacted": [sdp],
-                            "anomalies_explained_by_edge": 1,
-                            "paths": [],
-                        }
-                    )
-                )
-                break
-    return rows
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[bigquery.ArrayQueryParameter("pairs", "STRING", sorted(targets))]
+    )
+    hops = _read_df(client.query(sql, job_config=job_config))
+    results = ac.attribute(hops, sorted(targets))
+    localized = sum(1 for r in results.values() if "reason" not in r)
+    logger.info(
+        f"[{day_str}] as_contribution: {localized}/{len(targets)} localized; reasons "
+        f"{dict(Counter(r['reason'] for r in results.values() if 'reason' in r))}"
+    )
+    return results
+
+
+def upload_as_contribution_hyperedges(
+    client,
+    rows: list[dict],
+    *,
+    project_id: str = PROJECT_ID,
+    dataset: str = DEFAULT_DATASET,
+) -> None:
+    """Append localized single-group culprits to correlation_hyperedges_tomography_v2."""
+    if not rows:
+        return
+    table = _dataset_table(
+        "correlation_hyperedges_tomography_v2", project_id=project_id, dataset=dataset
+    )
+    errors = client.insert_rows_json(table, [_sanitize_for_json(r) for r in rows])
+    if errors:
+        raise RuntimeError(f"as_contribution hyperedge upload failed: {errors[:3]}")
+    logger.info(f"  [as_contribution] uploaded {len(rows)} hyperedge rows")
+
+
+def upload_unattributed_reasons(
+    client,
+    rows: list[dict],
+    day_str: str,
+    *,
+    project_id: str = PROJECT_ID,
+    dataset: str = DEFAULT_DATASET,
+) -> None:
+    """Replace the day's partition of unattributed_reasons (load job, idempotent)."""
+    table = _dataset_table("unattributed_reasons", project_id=project_id, dataset=dataset)
+    if not rows:
+        client.query(f"DELETE FROM `{table}` WHERE partition_date = '{day_str}'").result()
+        return
+    schema = [
+        bigquery.SchemaField(name, "DATE" if name == "partition_date" else "STRING")
+        for name in (
+            "partition_date",
+            "src_dst_pair",
+            "src_asn",
+            "src_group_label",
+            "dst_site",
+            "ip_version",
+            "unattributed_reason",
+            "detail",
+        )
+    ]
+    job = client.load_table_from_json(
+        rows,
+        f"{table}${day_str.replace('-', '')}",
+        job_config=bigquery.LoadJobConfig(
+            schema=schema, write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE
+        ),
+    )
+    job.result()
+    logger.info(f"  [as_contribution] uploaded {len(rows)} unattributed reasons")
 
 
 def step_already_done(client: bigquery.Client, table_name: str, day_str: str) -> bool:
@@ -1469,21 +1532,10 @@ def run_correlation_tomography(
         no_progress_limit=no_progress_limit,
     )
 
-    # Path-local pass: attribute the anomalous groups the set-cover couldn't explain.
     anomalous_pairs = set(
         edges_df.loc[edges_df["path_type"] == "anomalous", "src_dst_pair"].unique()
     )
     explained = {p for c in culprits for p in c.get("anomalous_src_dst_pairs_impacted", [])}
-    path_local = attribute_unexplained(
-        client,
-        day_str,
-        explained,
-        anomalous_pairs,
-        project_id=project_id,
-        dataset=dataset,
-    )
-    logger.info(f"[{day_str}] Path-local attributions: {len(path_local)}")
-    culprits = culprits + path_local
 
     # Phase 3: hyperedges computation + upload. Download all_edges_per_node ONCE
     # and reuse it for both the edge-level hyperedge stats and the
@@ -1511,43 +1563,46 @@ def run_correlation_tomography(
         dataset=dataset,
     )
 
-    # Phase 4: multi-granularity cover (edge→node→AS→metro→IXP) + path-local tail.
+    # Phase 4: multi-granularity cover (edge→node→AS→metro→IXP).
+    multigran: list[dict] = []
+    explained_mg: set[str] = set()
     if write_multigranularity:
         logger.info(f"[{day_str}] Phase 4: multi-granularity cover...")
         multigran, entity_stats = run_mixed_granularity_cover(edges_df, all_edges, day_str)
         upload_entity_stats(client, entity_stats, day_str, project_id=project_id, dataset=dataset)
-        # Fold in path-local attribution for anomalies the correlation cover left
-        # unexplained (singletons), so the table is the complete attribution.
         explained_mg = {p for c in multigran for p in c.get("anomalous_src_dst_pairs_impacted", [])}
-        pl_mg = attribute_unexplained(
-            client,
-            day_str,
-            explained_mg,
-            anomalous_pairs,
-            project_id=project_id,
-            dataset=dataset,
-        )
-        for r in pl_mg:
-            impacted = r.get("anomalous_src_dst_pairs_impacted", [])
-            multigran.append(
-                {
-                    "day": day_str,
-                    "partition_date": day_str,
-                    "information_source": r.get("information_source"),
-                    "granularity": "edge",
-                    "entity": r.get("canonical_edge"),
-                    "attribution_method": "path_local",
-                    "demoted_from": None,
-                    "iteration_number": None,
-                    "anomalies_explained": len(impacted),
-                    "ratio_anomaly": None,
-                    "p_value": None,
-                    "odds_ratio": None,
-                    "support_anomalous": None,
-                    "support_healthy": None,
-                    "anomalous_src_dst_pairs_impacted": impacted,
-                }
-            )
+
+    # Single-group attribution for anomalies the correlation covers left unexplained.
+    # Each cover leaves its own remainder, so attribute their union once.
+    from hermes.pipeline import as_contribution_attribution as ac
+
+    unexplained = anomalous_pairs - explained
+    unexplained_mg = anomalous_pairs - explained_mg if write_multigranularity else set()
+    results = attribute_unexplained_as_contribution(
+        client, day_str, unexplained | unexplained_mg, project_id=project_id, dataset=dataset
+    )
+    localized = {p: r for p, r in results.items() if "reason" not in r}
+    upload_as_contribution_hyperedges(
+        client,
+        [ac.hyperedge_row(p, r, day_str) for p, r in sorted(localized.items()) if p in unexplained],
+        project_id=project_id,
+        dataset=dataset,
+    )
+    upload_unattributed_reasons(
+        client,
+        [
+            ac.reason_row(p, r, day_str)
+            for p, r in sorted(results.items())
+            if "reason" in r and p in unexplained
+        ],
+        day_str,
+        project_id=project_id,
+        dataset=dataset,
+    )
+
+    if write_multigranularity:
+        pl_mg = [p for p in sorted(localized) if p in unexplained_mg]
+        multigran.extend(ac.multigran_row(p, localized[p], day_str) for p in pl_mg)
         # recompute cumulative over the combined list
         cum = 0
         total = len(anomalous_pairs) or 1
@@ -1557,7 +1612,7 @@ def run_correlation_tomography(
             c["cumulative_fraction_explained"] = cum / total
         logger.info(
             f"[{day_str}] Phase 4: {len(multigran)} culprits "
-            f"({len(pl_mg)} path-local), {cum}/{total} explained"
+            f"({len(pl_mg)} as_contribution), {cum}/{total} explained"
         )
         upload_multigranularity(client, multigran, day_str, project_id=project_id, dataset=dataset)
 

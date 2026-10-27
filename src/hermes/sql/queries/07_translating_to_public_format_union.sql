@@ -19,7 +19,8 @@ INSERT INTO `mlab-collaboration.${DS}.events_explained_daily`
    src_match_granularity, client_geo_source, n_baseline,
    baseline_median_upload_throughput, median_daily_upload_throughput,
    mean_daily_upload_throughput, anomaly_ratio_upload_throughput,
-   upload_anomaly_sites, total_anomalous_sites_all_signals, anomaly_signals)
+   upload_anomaly_sites, total_anomalous_sites_all_signals, anomaly_signals,
+   unattributed_reason)
 -- Rebuild the total set of anomalous src-dst pairs
 WITH
   -- Data-sufficiency gate: only consider user groups with >= 10 measurements on
@@ -187,6 +188,20 @@ WITH
       ) AS pair_ip_version
     FROM correlation_pair_parts
   ),
+  -- Why step 06 could not localize an unexplained group (as_contribution
+  -- attribution). Columns are prefixed so the correlated lookup in `unresolved`
+  -- cannot resolve an unqualified name against this table by accident.
+  unattributed AS (
+    SELECT
+      src_asn AS r_src_asn,
+      src_group_label AS r_src_group_label,
+      dst_site AS r_dst_site,
+      ip_version AS r_ip_version,
+      MIN(unattributed_reason) AS r_reason  -- one row per group; MIN keeps it deterministic
+    FROM `mlab-collaboration.${DS}.unattributed_reasons`
+    WHERE partition_date = '${DAY}'
+    GROUP BY 1, 2, 3, 4
+  ),
   -- Step 2: Resolved anomalies from expanded query, enriched with observed_ips
   -- resolved AS (
   --   SELECT
@@ -271,7 +286,8 @@ WITH
       ta.anomaly_signals,
       ta.observed_ips,
       ocd.attribution_method,
-      ocd.confidence_tier
+      ocd.confidence_tier,
+      CAST(NULL AS STRING) AS unattributed_reason
     FROM
       correlation_pairs AS ocd
     FULL OUTER JOIN total_anomalous_src_dst_pairs AS ta
@@ -357,7 +373,14 @@ WITH
       anomaly_signals,
       observed_ips,
       CAST(NULL AS STRING) AS attribution_method,
-      CAST(NULL AS STRING) AS confidence_tier
+      CAST(NULL AS STRING) AS confidence_tier,
+      (
+        SELECT r_reason FROM unattributed
+        WHERE r_src_asn = CAST(src_asn AS STRING)
+          AND r_src_group_label = src_group_label
+          AND r_dst_site = dst_site
+          AND IFNULL(r_ip_version, ip_version) = ip_version
+      ) AS unattributed_reason
     FROM total_anomalous_src_dst_pairs
     -- Mirror every identity and direction condition in `resolved`, or a pair
     -- rejected there would disappear instead of becoming unresolved.
@@ -454,7 +477,8 @@ combined AS (
     is_interdomain,
     fraction_anomalies_explained_by_edge,
     attribution_method,
-    confidence_tier
+    confidence_tier,
+    unattributed_reason
   FROM resolved
 
   UNION ALL
@@ -496,7 +520,8 @@ combined AS (
     is_interdomain,
     fraction_anomalies_explained_by_edge,
     attribution_method,
-    confidence_tier
+    confidence_tier,
+    unattributed_reason
   FROM unresolved
   WHERE partition_date = '${DAY}'
 ),
@@ -552,6 +577,7 @@ combined_with_AS_meta AS (
     fraction_anomalies_explained_by_edge,
     attribution_method,
     confidence_tier,
+    unattributed_reason,
   FROM combined
   JOIN closest_metadata metadata_src_asn
     ON
@@ -737,7 +763,9 @@ final_result AS (
     anomaly_ratio_upload_throughput,
     upload_anomaly_sites,
     total_anomalous_sites_all_signals,
-    anomaly_signals
+    anomaly_signals,
+    -- as_contribution attribution; appended last, matching the DDL.
+    unattributed_reason
   FROM
     combined_with_anomaly_summary
 )

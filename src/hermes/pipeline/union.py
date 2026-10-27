@@ -183,7 +183,7 @@ if _missing_resume_targets:
 OUTPUT_TABLES = list(SQL_FILE_TO_OUTPUT_TABLE.values())
 
 # Tables the pipeline writes that are NOT the resume target of any SQL file, and
-# so cannot live in SQL_FILE_TO_OUTPUT_TABLE. All four are Phase-D (Python)
+# so cannot live in SQL_FILE_TO_OUTPUT_TABLE. The first four are Phase-D (Python)
 # outputs written with insert_rows_json (append-only, no self-delete), so a
 # re-run without deleting them first APPENDS a second copy for that date.
 DERIVED_OUTPUT_TABLES = [
@@ -191,6 +191,10 @@ DERIVED_OUTPUT_TABLES = [
     "mlab-collaboration.hermes_union.correlation_culprits_multigranularity",
     "mlab-collaboration.hermes_union.correlation_entity_stats_multigranularity",
     "mlab-collaboration.hermes_union.temporal_path_verdicts",
+    # as_contribution attribution: reasons for unlocalized groups, and the forward-hop
+    # cache derived from step 04 (cleared so a re-run of 04 cannot leave it stale).
+    "mlab-collaboration.hermes_union.unattributed_reasons",
+    "mlab-collaboration.hermes_union.forward_hops_daily",
 ]
 
 GIGA_OUTPUT_TABLE = "mlab-collaboration.hermes_union.giga_meter_measurements"
