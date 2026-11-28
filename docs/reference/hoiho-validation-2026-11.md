@@ -116,6 +116,26 @@ router, `xe0-0-6-0.edge1-cwt.un.hea.net`, which carries 301K hop observations on
 - Step 04 costs about 5% more per date (+27–28 GiB).
 - The first production run will look up about 2.6M hostnames (about 10 min).
 
+## Rollout: forward-only, no backfill
+
+Decided 2026-11-28: the change applies from its first production run onward, and
+past partitions are **not** rewritten. A backfill since 2026-08-01 would have cost
+about 94 TiB (step 04–07 at ~0.78 TiB per date), for a change that moves the
+blamed organisation for 3–7% of keys.
+
+Consequences for anyone comparing across the switch date:
+
+- Hop `geo_source` marks the regime:
+  - before the switch, HOIHO hops say `hoiho` (unvalidated rows from the frozen
+    table; coordinate-less matches mislabelled too);
+  - after it, they say `hoiho_agree`, `hoiho_facility` or `hoiho_only`.
+- Expect a step in reverse-path speed-of-light failures (about −28%) and in the
+  share of forward hops on RTT-refuted locations (about −98%) at the switch date.
+  It is a method change, not a network event.
+- First production run: switch date **TBD at deploy** (record it here). It
+  performs the one-time HOIHO lookup of about 2.6M hostnames into
+  `hermes.hoiho_lookups` / `hermes.geolocation`.
+
 ## Reproducing
 
 1. Build images for arm A (old step 04) and arm D (#84) on `hermes-ec2`.
