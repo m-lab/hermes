@@ -64,6 +64,21 @@ def test_rtt_evidence_is_computed_once_and_shared():
     assert "_hop_site_rtt" in validation and "rtt_refutes_location(" in validation
 
 
+def test_domain_operator_is_inferred_once_per_day_with_thresholds():
+    # Refinement 2 (2026-11-28): an interface numbered from a CUSTOMER's space
+    # (telecom-egy.edge4.marseille1.level3.net) is checked against the customer's
+    # facilities; the hostname's operator (AS3356) is inferred from the day's hops.
+    sql = _step04()
+    assert "CREATE TEMP TABLE _domain_operator" in sql
+    op = sql[sql.index("CREATE TEMP TABLE _domain_operator") :]
+    op = op[: op.index(";\n")]
+    assert "hoiho_registered_domain(" in op
+    assert ">= 20" in op and ">= 0.6" in op
+    hoiho_stmt = sql[sql.index("CREATE TEMP TABLE _hoiho_by_addr") :]
+    hoiho_stmt = hoiho_stmt[: hoiho_stmt.index(";\n")]
+    assert "_domain_operator" in hoiho_stmt
+
+
 def test_geo_source_names_the_coordinate_provenance():
     sql = _step04()
     assert "THEN 'hoiho'" not in sql, "bare 'hoiho' label: use the admissibility basis"
@@ -140,32 +155,58 @@ def test_facility_match_tolerates_null_facilities(ask):
 
 
 BASIS = [
-    # hoiho lat/lon, ipinfo lat/lon, pool, facility, rtt_refuted -> basis
-    ("45.46, 9.19", "NULL, NULL", "FALSE", "FALSE", "FALSE", "hoiho_only"),
-    ("47.61, -122.33", "47.45, -122.30", "FALSE", "FALSE", "FALSE", "hoiho_agree"),
-    ("45.46, 9.19", "11.59, 43.15", "FALSE", "TRUE", "FALSE", "hoiho_facility"),
-    ("45.46, 9.19", "11.59, 43.15", "FALSE", "FALSE", "FALSE", None),
-    ("45.46, 9.19", "NULL, NULL", "TRUE", "TRUE", "FALSE", None),
-    ("NULL, NULL", "11.59, 43.15", "FALSE", "TRUE", "FALSE", None),
+    # hoiho lat/lon, ipinfo lat/lon, pool, facility, operator_facility, rtt_refuted -> basis
+    ("45.46, 9.19", "NULL, NULL", "FALSE", "FALSE", "FALSE", "FALSE", "hoiho_only"),
+    ("47.61, -122.33", "47.45, -122.30", "FALSE", "FALSE", "FALSE", "FALSE", "hoiho_agree"),
+    ("45.46, 9.19", "11.59, 43.15", "FALSE", "TRUE", "FALSE", "FALSE", "hoiho_facility"),
+    ("45.46, 9.19", "11.59, 43.15", "FALSE", "FALSE", "FALSE", "FALSE", None),
+    ("45.46, 9.19", "NULL, NULL", "TRUE", "TRUE", "TRUE", "FALSE", None),
+    ("NULL, NULL", "11.59, 43.15", "FALSE", "TRUE", "TRUE", "FALSE", None),
     # Refinement 1: facility corroboration does not survive an RTT refutation
-    # (he.net fmt1 -> San Mateo, 34.5 ms from Stavanger)...
-    ("37.56, -122.32", "55.68, 12.57", "FALSE", "TRUE", "TRUE", None),
-    # ...while agreement and sole-source keep their old behaviour.
-    ("47.61, -122.33", "47.45, -122.30", "FALSE", "FALSE", "TRUE", "hoiho_agree"),
-    ("45.46, 9.19", "NULL, NULL", "FALSE", "FALSE", "TRUE", "hoiho_only"),
+    ("37.56, -122.32", "55.68, 12.57", "FALSE", "TRUE", "FALSE", "TRUE", None),
+    ("47.61, -122.33", "47.45, -122.30", "FALSE", "FALSE", "FALSE", "TRUE", "hoiho_agree"),
+    ("45.46, 9.19", "NULL, NULL", "FALSE", "FALSE", "FALSE", "TRUE", "hoiho_only"),
+    # Refinement 2: the hostname operator's facility (Level3 Marseille for a
+    # Telecom Egypt-numbered port) admits it, but not past an RTT refutation,
+    # and the address's own AS takes precedence when both match.
+    ("43.30, 5.37", "30.04, 31.24", "FALSE", "FALSE", "TRUE", "FALSE", "hoiho_operator_facility"),
+    ("43.30, 5.37", "30.04, 31.24", "FALSE", "FALSE", "TRUE", "TRUE", None),
+    ("43.30, 5.37", "30.04, 31.24", "FALSE", "TRUE", "TRUE", "FALSE", "hoiho_facility"),
+    ("43.30, 5.37", "30.04, 31.24", "TRUE", "FALSE", "TRUE", "FALSE", None),
 ]
 
 
 @pytest.mark.bq
-@pytest.mark.parametrize("hoiho,ipinfo,pool,facility,refuted,expected", BASIS)
-def test_basis(ask, hoiho, ipinfo, pool, facility, refuted, expected):
+@pytest.mark.parametrize("hoiho,ipinfo,pool,facility,op_facility,refuted,expected", BASIS)
+def test_basis(ask, hoiho, ipinfo, pool, facility, op_facility, refuted, expected):
     got = ask(
         "hoiho_basis(CAST({} AS FLOAT64), CAST({} AS FLOAT64), CAST({} AS FLOAT64), "
-        "CAST({} AS FLOAT64), {}, {}, {})".format(
-            *hoiho.split(", "), *ipinfo.split(", "), pool, facility, refuted
+        "CAST({} AS FLOAT64), {}, {}, {}, {})".format(
+            *hoiho.split(", "), *ipinfo.split(", "), pool, facility, op_facility, refuted
         )
     )
     assert got == expected
+
+
+DOMAIN = [
+    ("telecom-egy.edge4.marseille1.level3.net.", "level3.net"),
+    ("po0-3-2-4.agr21.mrs01.atlas.cogentco.com", "cogentco.com"),
+    ("ae5.cr2.slc2.us.zip.zayo.com", "zayo.com"),
+    ("ae12.cr1-ank2.ip4.gtt.net", "gtt.net"),
+    ("203.197.164.138.ill-bgl.static.vsnl.net.in", "vsnl.net.in"),
+    ("cbr-trn-nor-bras205-po-20.tpgi.com.au", "tpgi.com.au"),
+    ("no-dns-yet-88-98-187-202.zen.net.uk", "zen.net.uk"),
+    ("t2c3-xe-2-0-3.uk-lof.gia.bt.net", "bt.net"),
+    ("Be-12.CCR41.AMS03.Atlas.CogentCo.com", "cogentco.com"),
+    ("localhost", None),
+    ("", None),
+]
+
+
+@pytest.mark.bq
+@pytest.mark.parametrize("hostname,expected", DOMAIN)
+def test_registered_domain(ask, hostname, expected):
+    assert ask(f"hoiho_registered_domain('{hostname}')") == expected
 
 
 REFUTE = [

@@ -61,6 +61,17 @@ CREATE TEMP FUNCTION hoiho_facility_match(place STRING, facilities ARRAY<STRING>
   ), FALSE)
 );
 
+-- Registered domain of a hostname, lower-cased: the last two labels, or three when
+-- the second-level label is a common registry suffix under a 2-letter ccTLD
+-- (vsnl.net.in, tpgi.com.au, zen.net.uk). NULL for single-label or empty names.
+-- An approximation of the Public Suffix List, enough to group router hostnames by
+-- operator (atlas.cogentco.com -> cogentco.com, zip.zayo.com -> zayo.com).
+CREATE TEMP FUNCTION hoiho_registered_domain(hostname STRING) AS (
+  REGEXP_EXTRACT(
+    LOWER(RTRIM(TRIM(hostname), '.')),
+    r'([a-z0-9-]+\.(?:(?:co|com|net|org|ac|gov|edu|ne|or|go|gob|mil)\.[a-z]{2}|[a-z][a-z0-9-]*))$')
+);
+
 -- Step 04's refutation rule, shared by _hop_geo_validation and the facility branch
 -- below: a location is impossible if, from an M-Lab site, the address's 10th-
 -- percentile RTT cannot cover the distance and back at 200 km/ms, allowing 100 km
@@ -81,16 +92,23 @@ CREATE TEMP FUNCTION rtt_refutes_location(
 -- any site). _hop_geo_validation exempts addresses seen at mutually-inconsistent
 -- sites, and through that gap a facility-admitted he.net "fmt1" router 34.5 ms
 -- from Stavanger was placed in San Mateo (2026-11-21 arm C).
+-- operator_facility: the same check against the hostname's OPERATOR (the AS that
+-- originates most addresses under its registered domain that day), for interfaces
+-- numbered from a customer's space -- telecom-egy.edge4.marseille1.level3.net is a
+-- Telecom Egypt address, so its own AS has no Marseille facility; Level3's does.
+-- Weaker still than the address's own AS, so it is labelled separately.
 CREATE TEMP FUNCTION hoiho_basis(
   hoiho_lat FLOAT64, hoiho_lon FLOAT64, ip_lat FLOAT64, ip_lon FLOAT64,
-  pool BOOL, facility BOOL, rtt_refuted BOOL
+  pool BOOL, facility BOOL, operator_facility BOOL, rtt_refuted BOOL
 ) AS (
   CASE
     WHEN hoiho_lat IS NULL OR hoiho_lon IS NULL OR IFNULL(pool, FALSE) THEN NULL
     WHEN ip_lat IS NULL OR ip_lon IS NULL THEN 'hoiho_only'
     WHEN ST_DISTANCE(ST_GEOGPOINT(hoiho_lon, hoiho_lat), ST_GEOGPOINT(ip_lon, ip_lat)) <= 100000
       THEN 'hoiho_agree'
-    WHEN IFNULL(facility, FALSE) AND NOT IFNULL(rtt_refuted, FALSE) THEN 'hoiho_facility'
+    WHEN IFNULL(rtt_refuted, FALSE) THEN NULL
+    WHEN IFNULL(facility, FALSE) THEN 'hoiho_facility'
+    WHEN IFNULL(operator_facility, FALSE) THEN 'hoiho_operator_facility'
     ELSE NULL
   END
 );

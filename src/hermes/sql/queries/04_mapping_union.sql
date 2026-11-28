@@ -614,25 +614,54 @@ HAVING COUNT(*) >= 3;
 -- 5c) Which HOIHO row may each hop use? One row per (address, hostname) whose
 --    hostname HOIHO matched, kept only when admissible (udfs/hoiho_admissibility):
 --    * with coordinates: the only location, within 100 km of the IPinfo/RIPE one,
---      or in a city where the hop's AS has a PeeringDB facility AND no site's RTT
---      refutes it -- never for a hostname naming an address pool. `basis` says
+--      or in a city where the hop's AS -- or, failing that, the hostname's
+--      operator (_domain_operator) -- has a PeeringDB facility AND no site's RTT
+--      refutes it; never for a hostname naming an address pool. `basis` says
 --      which, and becomes geo_source.
 --    * without coordinates (CLLI/country-only, most HOIHO rows): kept for its
 --      labels when its country does not contradict the IPinfo/RIPE one. basis is
 --      NULL: the coordinates, and so geo_source, come from IPinfo/RIPE.
 --    Keyed on the address too because the facility check needs the hop's AS. One
 --    row per (addr, rdns_name), since _rdns_geo has one row per rdns_name.
+CREATE TEMP TABLE _hop_hostnames AS
+SELECT DISTINCT node.addr AS addr, node.rdns_name
+FROM `${PROJECT}.${DS}.transient_events_union` t, UNNEST(t.node_details) AS node
+WHERE t.partition_date = '${DAY}' AND node.rdns_name IS NOT NULL
+UNION DISTINCT
+SELECT DISTINCT reverse_node.hop_ip, rdns.hostname
+FROM `${PROJECT}.${DS}.transient_events_union` t,
+     UNNEST(t.reverse_node_details) AS reverse_node
+JOIN _closest_rdns rdns ON rdns.ip_address = reverse_node.hop_ip
+WHERE t.partition_date = '${DAY}' AND rdns.hostname IS NOT NULL;
+
+-- Operator of each hostname domain, inferred from the day's hops: the AS that
+-- originates most addresses whose hostname is under that registered domain
+-- (level3.net -> 3356, cogentco.com -> 174). Only clear cases count: at least 20
+-- addresses and a 60% share, so a reseller or hosting domain is not attributed.
+-- Lets the facility check reach interfaces numbered from a CUSTOMER's space, e.g.
+-- telecom-egy.edge4.marseille1.level3.net (a Telecom Egypt address).
+CREATE TEMP TABLE _domain_operator AS
+WITH d AS (
+  SELECT DISTINCT hoiho_registered_domain(h.rdns_name) AS domain, h.addr, a.asn
+  FROM _hop_hostnames h
+  JOIN _addr_asn a ON a.ip = h.addr
+  WHERE a.asn IS NOT NULL AND hoiho_registered_domain(h.rdns_name) IS NOT NULL
+),
+counts AS (
+  SELECT domain, asn, COUNT(DISTINCT addr) AS n FROM d GROUP BY domain, asn
+)
+SELECT
+  domain,
+  ARRAY_AGG(asn ORDER BY n DESC, SAFE_CAST(asn AS INT64) LIMIT 1)[OFFSET(0)] AS operator_asn,
+  SUM(n) AS n_addrs,
+  MAX(n) / SUM(n) AS share
+FROM counts
+GROUP BY domain
+HAVING SUM(n) >= 20 AND MAX(n) / SUM(n) >= 0.6;
+
 CREATE TEMP TABLE _hoiho_by_addr AS
 WITH pairs AS (
-  SELECT DISTINCT node.addr AS addr, node.rdns_name
-  FROM `${PROJECT}.${DS}.transient_events_union` t, UNNEST(t.node_details) AS node
-  WHERE t.partition_date = '${DAY}' AND node.rdns_name IS NOT NULL
-  UNION DISTINCT
-  SELECT DISTINCT reverse_node.hop_ip, rdns.hostname
-  FROM `${PROJECT}.${DS}.transient_events_union` t,
-       UNNEST(t.reverse_node_details) AS reverse_node
-  JOIN _closest_rdns rdns ON rdns.ip_address = reverse_node.hop_ip
-  WHERE t.partition_date = '${DAY}' AND rdns.hostname IS NOT NULL
+  SELECT addr, rdns_name FROM _hop_hostnames
 ),
 refuted AS (
   SELECT p.addr, p.rdns_name,
@@ -651,17 +680,22 @@ scored AS (
     IF(ip.lat_ip_info IS NOT NULL AND ip.lon_ip_info IS NOT NULL, ip.lon_ip_info, ip.lon) AS alt_lon,
     COALESCE(ip.country_ip_info, ip.country) AS alt_cc,
     hoiho_facility_match(g.place, cam.facilities.city_cc) AS facility,
+    hoiho_facility_match(g.place, ocam.facilities.city_cc) AS operator_facility,
     r.rtt_refuted
   FROM pairs p
   JOIN _rdns_geo g ON g.rdns_name = p.rdns_name AND g.hostname IS NOT NULL
   LEFT JOIN _closest_geo ip ON ip.ip_address = p.addr
   LEFT JOIN _addr_asn a ON a.ip = p.addr
   LEFT JOIN _closest_as_metadata cam ON cam.asn = CAST(a.asn AS STRING)
+  LEFT JOIN _domain_operator op ON op.domain = hoiho_registered_domain(g.hostname)
+  LEFT JOIN _closest_as_metadata ocam ON ocam.asn = CAST(op.operator_asn AS STRING)
   LEFT JOIN refuted r ON r.addr = p.addr AND r.rdns_name = p.rdns_name
 )
-SELECT * EXCEPT (pool, alt_lat, alt_lon, alt_cc, facility, rtt_refuted)
+SELECT * EXCEPT (pool, alt_lat, alt_lon, alt_cc, facility, operator_facility, rtt_refuted)
 FROM (
-  SELECT *, hoiho_basis(lat, lon, alt_lat, alt_lon, pool, facility, rtt_refuted) AS basis
+  SELECT *,
+    hoiho_basis(lat, lon, alt_lat, alt_lon, pool, facility, operator_facility, rtt_refuted)
+      AS basis
   FROM scored
 )
 WHERE basis IS NOT NULL
@@ -936,7 +970,7 @@ node_with_geo_info AS (
       WHEN nwp.addr IS NULL OR nwp.addr = '*' THEN NULL
       WHEN nwp.associated_asn IS NULL THEN 'unannounced'
       WHEN hv.addr IS NOT NULL THEN hv.geo_source
-      WHEN geo.basis IS NOT NULL THEN geo.basis  -- hoiho_only / _agree / _facility
+      WHEN geo.basis IS NOT NULL THEN geo.basis  -- hoiho_only / _agree / _facility / _operator_facility
       WHEN ip_geo.lat_ip_info IS NOT NULL THEN 'ipinfo'
       WHEN ip_geo.lat IS NOT NULL THEN 'ripe_ipmap'
       ELSE NULL
@@ -1089,7 +1123,7 @@ reverse_node_with_geo_info AS (
       WHEN nwp.addr IS NULL OR nwp.addr = '*' THEN NULL
       WHEN nwp.associated_asn IS NULL THEN 'unannounced'
       WHEN hv.addr IS NOT NULL THEN hv.geo_source
-      WHEN geo.basis IS NOT NULL THEN geo.basis  -- hoiho_only / _agree / _facility
+      WHEN geo.basis IS NOT NULL THEN geo.basis  -- hoiho_only / _agree / _facility / _operator_facility
       WHEN ip_geo.lat_ip_info IS NOT NULL THEN 'ipinfo'
       WHEN ip_geo.lat IS NOT NULL THEN 'ripe_ipmap'
       ELSE NULL
