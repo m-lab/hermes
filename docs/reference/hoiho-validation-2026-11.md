@@ -105,6 +105,30 @@ router, `xe0-0-6-0.edge1-cwt.un.hea.net`, which carries 301K hop observations on
   0.2 ms from `dub01`.
 - The false UK–Ireland segment in arm A produced "HEANET–HEANET (weak)" blames.
 
+## Refinement 2: hostname operator's facilities (arm E, 2026-11-19)
+
+The facility check also accepts the hostname's *operator*: the AS that originates
+most addresses under the registered domain that day (`_domain_operator`, kept at
+>= 20 addresses and >= 60% share). Inferred operators are correct for the large
+transit networks (level3.net → 3356, cogentco.com → 174, gtt.net → 3257,
+zayo.com → 6461, he.net → 6939).
+
+Measured effect against D: 3 forward addresses changed, 0 regressions, reverse
+speed-of-light failures unchanged at 4.28%, same cost. The motivating cases do
+not flip yet, for two data reasons:
+
+- **Legacy HOIHO rows.** The rows behind them come from the pre-June table and
+  have no `place`/`cc` (only coordinates), or use `City-ST-CC`. The facility
+  check matches on HOIHO's city name, so it cannot use them; Cogent `mrs01` and
+  `lon01` stay at IPinfo's Djibouti / Dar es Salaam. The refresh only looks up
+  hostnames that are *not* already in the table, so these rows are never
+  replaced.
+- **`hermes.as_metadata` is stale.** The newest snapshot is 2026-07-01, and
+  AS3356 has no facilities in it, so no Level3 case can pass.
+
+The code stays in: it is cost-neutral and starts working once the legacy rows
+are re-looked-up and `as_metadata` is refreshed.
+
 ## Known gaps
 
 - Interfaces numbered from a *customer's* address space are checked against the
@@ -141,7 +165,7 @@ Consequences for anyone comparing across the switch date:
 1. Build images for arm A (old step 04) and arm D (#84) on `hermes-ec2`.
 2. Snapshot a HOIHO-refreshed `hermes_staging.geolocation`.
 3. Run `scripts/validation/hoiho/run_ab_dates.sh`. It costs about 1.9 TiB per
-   date and refuses to start a stage after 13:00 UTC.
+   date and refuses to start a stage within 2 h of, or during, the 15:00 UTC nightly.
 4. Run `scripts/validation/hoiho/build_evidence_tables.py` (about 224 GiB for
    four dates).
 5. Run `scripts/validation/hoiho/report_evidence.py` (a few MiB).
