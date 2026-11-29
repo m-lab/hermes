@@ -19,6 +19,12 @@ fi
 
 aws sts get-caller-identity >/dev/null   # fail fast on an expired session
 
+# sha256sum on Linux, shasum on macOS. Amazon Linux has no shasum, and a missing
+# hasher used to fail silently: the $(...) below sits inside put-object's
+# arguments, where set -e does not reach, so every object was tagged "sha256=".
+if command -v sha256sum >/dev/null; then sha256() { sha256sum "$1" | cut -d' ' -f1; }
+else sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+
 while read -r f; do
   [ -f "$f" ] || { echo "MISSING, skipping: $f" >&2; continue; }
   key="$PREFIX/$(basename "$f")"
@@ -26,6 +32,8 @@ while read -r f; do
     echo "already archived: $key"; continue
   fi
   echo "uploading $key ($(du -h "$f" | cut -f1))"
+  sum=$(sha256 "$f")
+  [ ${#sum} -eq 64 ] || { echo "  cannot hash $f -- stopping" >&2; exit 1; }
   # NB: do NOT write this as `aws s3 cp ... && echo ok`. Under `set -e` a failure
   # on the LEFT of && does not exit the script, so a dead credential would grind
   # through the whole manifest failing 44 times instead of stopping at the first.
@@ -40,7 +48,7 @@ while read -r f; do
       --region "$REGION" \
       --storage-class DEEP_ARCHIVE \
       --checksum-algorithm SHA256 \
-      --metadata "sha256=$(shasum -a 256 "$f" | cut -d' ' -f1)" \
+      --metadata "sha256=$sum" \
       --output text --query 'ETag' >/dev/null; then
     echo "  ok $key"
   else
