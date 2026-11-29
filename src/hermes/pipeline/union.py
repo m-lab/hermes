@@ -8,7 +8,7 @@ from collections.abc import Set as AbstractSet
 from datetime import date, datetime, timedelta
 from typing import Literal, cast
 
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import BadRequest, NotFound
 from google.auth import default
 from google.cloud import bigquery
 
@@ -812,8 +812,20 @@ def step_already_done(
     )
 
 
+#: BigQuery's "Resources exceeded ... UDF out of memory": intermittent on step 02's JS
+#: Wasserstein UDF (2026-11-23 and 2026-11-28 nightlies, normal input sizes; each
+#: identical rerun succeeded). One retry after a pause, on exactly this error.
+UDF_OOM_MARKER = "UDF out of memory"
+UDF_OOM_RETRY_PAUSE_SECONDS = 60
+
+
 def execute_query(query: str, project_id: str, description: str = "") -> bigquery.QueryJob:
     """Execute a single BigQuery SQL query or multi-statement script.
+
+    A run that fails with BigQuery's intermittent "UDF out of memory" is retried
+    once. That is safe because a failed statement commits nothing and the step
+    scripts are a single INSERT, a DELETE + INSERT, or a transaction. Any other
+    error, or a second UDF failure, is raised as before.
 
     Parameters
     ----------
@@ -831,7 +843,18 @@ def execute_query(query: str, project_id: str, description: str = "") -> bigquer
     """
     client = bigquery.Client(project_id)
     query_job = client.query(query)
-    query_job.result()
+    try:
+        query_job.result()
+    except BadRequest as err:
+        if UDF_OOM_MARKER not in str(err):
+            raise
+        logger.warning(
+            f"{UDF_OOM_MARKER} on job {query_job.job_id} ({description}); "
+            f"retrying once in {UDF_OOM_RETRY_PAUSE_SECONDS}s"
+        )
+        time.sleep(UDF_OOM_RETRY_PAUSE_SECONDS)
+        query_job = client.query(query)
+        query_job.result()
     logger.info(f"Query executed successfully. Job ID: {query_job.job_id} - {description}")
     billed_bytes = query_job.total_bytes_billed or 0
     billed_gb = billed_bytes / (1024**3)
