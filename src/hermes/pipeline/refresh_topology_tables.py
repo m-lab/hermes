@@ -55,10 +55,6 @@ from hermes.enrichment.peeringdb_ixp.snapshot import download_peeringdb_dump, ge
 from hermes.enrichment.routeviews import RouteViewsEnricher
 from hermes.enrichment.routeviews.enricher_ipv6 import RouteViewsEnricherIPv6
 
-# Default location of the companion repo that generates the as_metadata inputs
-# (CAIDA AS-Rank JSON + PeeringDB footprint/type CSVs).
-DEFAULT_MPL_REPO = os.path.expanduser("~/Documents/GitHub/missing-peering-links")
-
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("refresh_topology_tables")
 
@@ -161,7 +157,7 @@ def refresh_ixp(date: str, do_v4: bool, do_v6: bool, refresh_snapshot: bool) -> 
 
 
 def generate_as_metadata_inputs(
-    date: str, mpl_repo: str, python_exe: str, regenerate: bool
+    date: str, mpl_repo: str | None, python_exe: str, regenerate: bool
 ) -> None:
     """Generate the CAIDA AS Rank + PeeringDB input files for `date`.
 
@@ -202,7 +198,7 @@ def generate_as_metadata_inputs(
 
 
 def refresh_as_metadata(
-    date: str, mpl_repo: str, python_exe: str, regenerate: bool, skip_generation: bool
+    date: str, mpl_repo: str | None, python_exe: str, regenerate: bool, skip_generation: bool
 ) -> None:
     """Refresh hermes.as_metadata for `date` (monthly cadence).
 
@@ -219,7 +215,10 @@ def refresh_as_metadata(
         generate_as_metadata_inputs(date, mpl_repo, python_exe, regenerate)
 
     logger.info("[AS_METADATA] Uploading as_metadata for %s", date)
-    if not update_as_metadata(date):
+    # Same base for the upload as for generation, or the two resolve it separately
+    # and disagree (2026-11-02: generated under /root/Documents, read from
+    # $HERMES_AS_METADATA_DIR).
+    if not update_as_metadata(date, mpl_repo):
         raise RuntimeError(f"as_metadata upload failed for {date}")
 
 
@@ -261,8 +260,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--mpl-repo",
-        default=DEFAULT_MPL_REPO,
-        help="Path to the missing-peering-links repo (generates as_metadata inputs)",
+        default=None,
+        help="Base directory for the as_metadata input files. Default: "
+        "$HERMES_AS_METADATA_DIR, else ~/Documents/GitHub/missing-peering-links. "
+        "(It used to default to the latter outright, which overrode the "
+        "environment, so the container generated where the upload never looked.)",
     )
     parser.add_argument(
         "--mpl-python",
