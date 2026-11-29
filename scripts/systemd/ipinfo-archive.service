@@ -1,0 +1,14 @@
+[Unit]
+Description=Archive new IPInfo snapshots to S3 Deep Archive
+Documentation=file:///home/ec2-user/hermes-build-gate/docs/reference/ipinfo-archive-s3.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ec2-user
+# Static IAM key (~/.aws/credentials [ipinfo-writer]); aws login sessions break on
+# long uploads.
+Environment=AWS_PROFILE=ipinfo-writer
+Environment=BUCKET=hermes-ipinfo-archive-627275104670
+ExecStart=/home/ec2-user/hermes-build-gate/scripts/ipinfo_archive_daily.sh

@@ -1,0 +1,18 @@
+[Unit]
+Description=Trim the local IPInfo cache to dumps verified in S3
+Documentation=file:///home/ec2-user/hermes-build-gate/scripts/ipinfo_retention.sh
+# Never trim before today's archive run has had its chance.
+After=ipinfo-archive.service
+
+[Service]
+Type=oneshot
+User=ec2-user
+Environment=AWS_PROFILE=ipinfo-writer
+Environment=BUCKET=hermes-ipinfo-archive-627275104670
+Environment=KEEP_DAYS=60
+# Deletes for real (approved 2026-11-29). Every dump it removes is byte-verified in
+# S3 first, but read the header of ipinfo_retention.sh: a rewrite or backfill of a
+# date older than KEEP_DAYS must restore its dumps before it runs, or it silently
+# geolocates with the nearest one left. Set DRY_RUN=1 to only list.
+Environment=DRY_RUN=0
+ExecStart=/home/ec2-user/hermes-build-gate/scripts/ipinfo_retention.sh
