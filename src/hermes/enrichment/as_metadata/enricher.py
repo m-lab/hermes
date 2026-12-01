@@ -331,11 +331,14 @@ class ASMetadataEnricher:
             return False
 
 
-def update_as_metadata(date: str) -> bool:
+def update_as_metadata(date: str, base: str | None = None) -> bool:
     """Update AS metadata as part of the HERMES enrichment pipeline.
 
     Args:
         date (str): Date in YYYY-MM-DD format
+        base (str | None): Input-file base directory; must be the one the inputs
+            were generated under. Default: $HERMES_AS_METADATA_DIR, else the
+            historical laptop location.
 
     Returns:
         bool: True if successful, False otherwise
@@ -347,7 +350,7 @@ def update_as_metadata(date: str) -> bool:
         # laptop location). They were hardcoded here AND in
         # refresh_topology_tables, which is why as_metadata could only ever be
         # refreshed on one machine.
-        paths = as_metadata_input_paths(date)
+        paths = as_metadata_input_paths(date, base)
         caida_file = str(paths["caida"])
         facilities_file = str(paths["footprint"])
         as_type_file = str(paths["as_type"])

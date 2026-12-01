@@ -28,6 +28,16 @@ REPO="${REPO:-$HOME/hermes-build-gate}"
 VENV_PY="${VENV_PY:-$HOME/hermes-code-union/venv/bin/python}"
 IMAGE="${IMAGE:-hermes-pipeline:latest}"
 CACHE="${CACHE:-$HOME/hermes-docker-cache}"
+QUOTA_PY="${QUOTA_PY:-$HOME/quota_used.py}"
+# Mount the user ADC file only where one exists (hermes-ec2). On GCE there is none:
+# the container then falls back to the VM's service account through the metadata
+# server (docker-entrypoint.sh), and mounting a missing path would make docker
+# create an empty directory there instead.
+ADC_FILE="${ADC_FILE:-$HOME/.config/gcloud/application_default_credentials.json}"
+CRED_ARGS=()
+if [ -f "$ADC_FILE" ]; then
+  CRED_ARGS=(-e GOOGLE_APPLICATION_CREDENTIALS=/app/credentials.json -v "$ADC_FILE":/app/credentials.json:ro)
+fi
 
 FLOOR="${FLOOR:?set FLOOR to the first date to rewrite, e.g. 2026-08-01}"
 TARGET_TIB="${TARGET_TIB:-12.0}"
@@ -66,7 +76,7 @@ if [ $MINS -gt 0 ] && [ $MINS -lt $NIGHTLY_GUARD_MIN ]; then
 fi
 
 # --- refusal 3: quota, treated as untrusted (see backfill_walk.sh) -------------
-Q=$($VENV_PY "$HOME/quota_used.py" 2>/dev/null | tail -1)
+Q=$($VENV_PY "$QUOTA_PY" 2>/dev/null | tail -1)
 case "$Q" in
   ''|*[!0-9.]*) say "ABORT: quota reading '$Q' is not numeric -- refusing to run blind"; exit 1 ;;
 esac
@@ -127,15 +137,14 @@ fi
 say "REWRITE ${S}..${E} (quota ${Q} TiB)"
 docker run --rm --name hermes-rewrite --memory=28g --memory-swap=28g \
   --env-file /etc/hermes/hermes.env \
-  -e GOOGLE_APPLICATION_CREDENTIALS=/app/credentials.json \
+  ${CRED_ARGS[@]+"${CRED_ARGS[@]}"} \
   -v "$CACHE":/app/cache \
-  -v "$HOME/.config/gcloud/application_default_credentials.json":/app/credentials.json:ro \
   "$IMAGE" \
   --target prod --detection-granularity "$GRANULARITY" \
   --start-date "$S" --end-date "$E" --force-rerun --delete-first \
   --allow-giga-out-of-order --tomography-workers 1 $EXTRA >>"$LOG" 2>&1
 RC=$?
-AFTER=$($VENV_PY "$HOME/quota_used.py" 2>/dev/null | tail -1)
+AFTER=$($VENV_PY "$QUOTA_PY" 2>/dev/null | tail -1)
 
 if [ "$DRY_RUN" = "1" ]; then
   say "DRY_RUN done rc=${RC} for ${S}..${E}; cursor unchanged at ${S}"

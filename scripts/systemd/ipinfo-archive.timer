@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily archive of new IPInfo snapshots
+
+[Timer]
+# 14:00 UTC: after ipinfo-loan-reaper (13:00), before union-pipeline (15:00), and
+# clear of hermes-rewrite (17:00, at most 9 h). The script also defers while any
+# hermes-pipeline container runs, so it never uploads a half-downloaded dump.
+# A missed day is caught up by the next run, which checks the whole cache.
+OnCalendar=*-*-* 14:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

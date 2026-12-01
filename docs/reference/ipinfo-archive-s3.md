@@ -13,6 +13,10 @@ As of 2026-08-28 the VM cache `hermes-ec2:~/hermes-docker-cache` covered
 2026-01-05 → 2026-06-11 dumps existed only on one laptop. This archive closes that
 single-point-of-failure.
 
+On 2026-11-28 the 182 dumps that existed only on `hermes-ec2` (2025-05-13 →
+2026-11-28) were added, bringing the archive to 226. Since then
+`ipinfo-archive.timer` uploads each new dump daily (see Runbook).
+
 Deleting a snapshot does not raise an error at run time. `closest_snapshot` silently
 picks the nearest surviving dump, so a backfill of a gap date would geolocate against
 a database up to six months off and log nothing. That silence is the reason the
@@ -24,7 +28,7 @@ archive exists and the reason the reaper below is conservative.
 |---|---|
 | Bucket | `hermes-ipinfo-archive-627275104670` |
 | Region | `us-east-2` — deliberately the same region as `hermes-ec2`, so restores download free |
-| Account | `627275104670` (the `ls3748@columbia.edu` identity, via `aws login`) |
+| Account | `627275104670` — an **NSF CloudBank** account (contact `cloudbank-nsf-2148275-66717`, UCSD/SDSC; grant 2148275), signed into as `ls3748@columbia.edu` via `aws login`. Grant-funded and outside M-Lab: it lasts as long as the CloudBank allocation. |
 | Storage class | `DEEP_ARCHIVE` on every object |
 | Key layout | `ipinfo/ipinfo_YYYY-MM-DD.snapshot`, one object per dump |
 | Public access | fully blocked |
@@ -118,6 +122,23 @@ right choice if same-day access to a gap date is ever plausible. Deep Archive is
 only if these are genuinely break-glass copies you would reach for with a day's notice.
 
 ## Runbook
+
+**Daily, automatic.** `ipinfo-archive.timer` (14:00 UTC) runs
+`scripts/ipinfo_archive_daily.sh`, which hands every local snapshot older than an
+hour to the uploader below; already-archived ones are skipped by a HEAD, so a missed
+day is caught up by the next. It defers while a `hermes-pipeline` container runs, so
+it cannot upload a half-downloaded dump — which would be permanent, since an object
+that exists is never re-uploaded.
+
+**Retention.** `ipinfo-retention.timer` (14:30 UTC) runs
+`scripts/ipinfo_retention.sh`, which deletes for real (`DRY_RUN=0` in the unit since
+2026-11-29; the script's own default stays `DRY_RUN=1`, so a hand run only lists).
+It deletes a dump older than `KEEP_DAYS` only when S3 holds the same size **and** a
+`sha256` tag equal to the local file's freshly computed hash, and never touches
+restore loans. Remember the opening section: any
+rewrite of a date older than `KEEP_DAYS` must restore its dumps first, or it will
+silently use the nearest one left.
+
 
 Archive new snapshots (from the machine holding them):
 

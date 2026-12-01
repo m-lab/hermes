@@ -24,6 +24,16 @@ REPO="${REPO:-$HOME/hermes-build-gate}"
 VENV_PY="${VENV_PY:-$HOME/hermes-code-union/venv/bin/python}"
 IMAGE="${IMAGE:-hermes-pipeline:latest}"
 CACHE="${CACHE:-$HOME/hermes-docker-cache}"
+QUOTA_PY="${QUOTA_PY:-$HOME/quota_used.py}"
+# Mount the user ADC file only where one exists (hermes-ec2). On GCE there is none:
+# the container then falls back to the VM's service account through the metadata
+# server (docker-entrypoint.sh), and mounting a missing path would make docker
+# create an empty directory there instead.
+ADC_FILE="${ADC_FILE:-$HOME/.config/gcloud/application_default_credentials.json}"
+CRED_ARGS=()
+if [ -f "$ADC_FILE" ]; then
+  CRED_ARGS=(-e GOOGLE_APPLICATION_CREDENTIALS=/app/credentials.json -v "$ADC_FILE":/app/credentials.json:ro)
+fi
 
 FLOOR="${FLOOR:-2025-01-25}"   # oldest IPInfo dump in existence; see below
 CEIL="${CEIL:-2025-06-12}"     # day before current contiguous coverage starts
@@ -84,7 +94,7 @@ fi
 # would read as "nothing used, go ahead" and wave every chunk through. The driver
 # only ever runs after the nightly, which always bills something, so a genuine 0.0
 # does not occur; aborting on a legitimately idle day is the deliberate trade.
-Q=$($VENV_PY "$HOME/quota_used.py" 2>/dev/null | tail -1)
+Q=$($VENV_PY "$QUOTA_PY" 2>/dev/null | tail -1)
 case "$Q" in
   ''|*[!0-9.]*) say "ABORT: quota reading '$Q' is not numeric -- refusing to run blind"; exit 1 ;;
 esac
@@ -167,15 +177,14 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 docker run --rm --name hermes-backfill --memory=28g --memory-swap=28g \
   --env-file /etc/hermes/hermes.env \
-  -e GOOGLE_APPLICATION_CREDENTIALS=/app/credentials.json \
+  ${CRED_ARGS[@]+"${CRED_ARGS[@]}"} \
   -v "$CACHE":/app/cache \
-  -v "$HOME/.config/gcloud/application_default_credentials.json":/app/credentials.json:ro \
   "$IMAGE" \
   --target prod --detection-granularity "$GRANULARITY" \
   --start-date "$S" --end-date "$E" --tomography-workers 1 $EXTRA >>"$LOG" 2>&1
 RC=$?
 
-AFTER=$($VENV_PY "$HOME/quota_used.py" 2>/dev/null | tail -1)
+AFTER=$($VENV_PY "$QUOTA_PY" 2>/dev/null | tail -1)
 
 # --- converge: a chunk that lands nothing twice is retired ----------------------
 # Without this, a date with no NDT input is picked every single day and burns a

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily IPInfo cache retention pass
+
+[Timer]
+# 14:30 UTC: after ipinfo-archive (14:00), before union-pipeline (15:00).
+OnCalendar=*-*-* 14:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
