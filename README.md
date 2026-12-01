@@ -46,6 +46,20 @@ HERMES is described in our ACM SIGCOMM 2026 paper — **[HERMES: Repurposing Use
 
 GitHub's "Cite this repository" button (top-right) is backed by [`CITATION.cff`](CITATION.cff). The paper PDF ([`docs/hermes-paper.pdf`](docs/hermes-paper.pdf)) is © the authors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## Data access
+
+HERMES reads M-Lab's measurement data from BigQuery and writes its results back to BigQuery. Running it needs three things.
+
+1. **M-Lab data access (free).** Join the [M-Lab Discuss group](https://groups.google.com/a/measurementlab.net/g/discuss) with the Google account you will use. Membership grants query access to the `measurement-lab` project, and queries billed there are free. Details: [M-Lab BigQuery quickstart](https://www.measurementlab.net/data/docs/bq/quickstart/).
+2. **A Google Cloud project of your own, with billing enabled.** The pipeline creates and writes tables, which `measurement-lab` does not allow, so jobs run in your project and are billed to you. Select it with `HERMES_PROJECT=<your-project>`; it defaults to `mlab-collaboration`, M-Lab's deployment, which outside accounts cannot use (that is the `403 ... bigquery.jobs.create` error). Every HERMES dataset (`hermes_union`, `hermes`, `ix_data`) then resolves in your project; the `measurement-lab.*` sources are never retargeted. In production one date reads roughly 450 GiB, so budget a few dollars per date at on-demand pricing.
+3. **Credentials** for that account: `gcloud auth application-default login`, or a service-account key mounted as shown below.
+
+**What works without any cloud access:** the offline test suite, which covers the statistical UDFs, golden SQL/Python fixtures and query rendering: `PYTHONPATH=src pytest -m "not bq" tests`.
+
+**Setting up a fresh project:** HERMES does not create its own tables. [`docs/initial_configuration.md`](docs/initial_configuration.md) walks through it, and [`scripts/init_project.sh`](scripts/init_project.sh) creates the three datasets and 27 tables from schemas exported from M-Lab's deployment. One input is not yet reproducible from public data: the metro polygon table (`hermes.metro_polygons_v2`) is built from M-Lab tables that are not public.
+
+The pipeline also reads `measurement-lab.revtr_raw.revtr1` and `measurement-lab.autojoin_autoload_v2_ndt.scamper2_union`. We have not confirmed that Discuss-group membership covers them; if your account cannot see them, ask on the Discuss group.
+
 ## Run HERMES with Docker
 
 The whole pipeline ships as a container — this is the fastest way to run it. Full setup (service-account keys, cache volume, cron) is in **[README-docker.md](README-docker.md)**; the short version:
@@ -58,6 +72,7 @@ docker build -t hermes-pipeline:latest .
 mkdir -p /etc/hermes /data/hermes-cache
 cp /path/to/service-account-key.json /etc/hermes/
 cat > /etc/hermes/hermes.env <<'EOF'
+HERMES_PROJECT=your-gcp-project   # see "Data access" above
 IPINFO_TOKEN=your-token-here
 HOIHO_TOKEN=your-token-here
 EOF
