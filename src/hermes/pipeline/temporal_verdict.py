@@ -5,6 +5,8 @@ route edge prevalences. Divergence is the share of day-of traffic that moved ont
 edges the usual route did not use.
 """
 
+from collections.abc import Iterable
+
 
 def divergence(prev_u: dict[str, float], prev_d: dict[str, float]) -> float:
     edges = sorted(set(prev_u) | set(prev_d))
@@ -137,13 +139,26 @@ def _culprit_edges(
         f"SELECT anomalous_src_dst_pairs_impacted AS pairs, edge_asn_metro "
         f"FROM `{table}` WHERE partition_date = '{day_str}'"
     )
+    return culprit_edges_from_pairs(
+        (r["pairs"], r["edge_asn_metro"]) for r in client.query(sql).result()
+    )
+
+
+def culprit_edges_from_pairs(
+    rows: Iterable[tuple[Iterable[str] | None, str]],
+) -> dict[str, set[str]]:
+    """Pure core of :func:`_culprit_edges`.
+
+    ``rows`` holds one ``(anomalous_src_dst_pairs_impacted, edge_asn_metro)`` tuple
+    per correlation_hyperedges_tomography_v2 row.
+    """
     out: dict[str, set[str]] = {}
-    for r in client.query(sql).result():
-        parts = split_edge(r["edge_asn_metro"])
+    for pairs, edge_asn_metro in rows:
+        parts = split_edge(edge_asn_metro)
         if parts is None:
             continue
         a, b = parts
-        for p in r["pairs"] or []:
+        for p in pairs or []:
             out.setdefault(p, set()).update((f"{a}-{b}", f"{b}-{a}"))
     return out
 
@@ -165,6 +180,22 @@ def compute_temporal_verdicts(
     if df is None or len(df) == 0:
         return []
     culprits = _culprit_edges(client, day_str, project_id=project_id, dataset=dataset)
+    return verdicts_from_prevalences(df, culprits, day_str, tau=tau, delta=delta, s_min=s_min)
+
+
+def verdicts_from_prevalences(
+    df,
+    culprits: dict[str, set[str]],
+    day_str: str,
+    tau: float = 1.0,
+    delta: float = 0.5,
+    s_min: int = 5,
+) -> list[dict]:
+    """Pure core of :func:`compute_temporal_verdicts`: one verdict per (pair, ip_version).
+
+    ``df`` is the 05_temporal_edge_prevalences frame; ``culprits`` comes from
+    :func:`culprit_edges_from_pairs`.
+    """
     rows: list[dict] = []
     for (pair, ipv), g in df.groupby(["src_dst_pair", "ip_version"]):
         per_dir: dict[str, tuple] = {}

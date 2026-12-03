@@ -46,6 +46,17 @@ HERMES is described in our ACM SIGCOMM 2026 paper — **[HERMES: Repurposing Use
 
 GitHub's "Cite this repository" button (top-right) is backed by [`CITATION.cff`](CITATION.cff). The paper PDF ([`docs/hermes-paper.pdf`](docs/hermes-paper.pdf)) is © the authors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## Try it without cloud access
+
+HERMES's localization stage (Phase D: greedy set-cover tomography, path-local fallback, multi-granularity cover, reroute-vs-congestion verdicts) runs fully offline on a shipped sample: one real day (2026-12-01) of M-Lab data for clients in Norway, 372 KB in [`src/hermes/samples/`](src/hermes/samples/). No Google account, credentials or network access are needed.
+
+```bash
+pip install -e .            # Python 3.14
+hermes-offline-demo         # or, with Docker: docker run --rm --entrypoint hermes-offline-demo hermes-pipeline
+```
+
+The demo calls the same functions the nightly pipeline calls and checks its four outputs, row for row, against the tables the BigQuery pipeline wrote for the same input. It ends with `All outputs match.`; `--out <dir>` also saves the outputs as JSON. The earlier stages (steps 01–05: joining, detection, path mapping) are BigQuery SQL and need the data access below.
+
 ## Data access
 
 HERMES reads M-Lab's measurement data from BigQuery and writes its results back to BigQuery. Running it needs three things.
@@ -54,7 +65,7 @@ HERMES reads M-Lab's measurement data from BigQuery and writes its results back 
 2. **A Google Cloud project of your own, with billing enabled.** The pipeline creates and writes tables, which `measurement-lab` does not allow, so jobs run in your project and are billed to you. Select it with `HERMES_PROJECT=<your-project>`; it defaults to `mlab-collaboration`, M-Lab's deployment, which outside accounts cannot use (that is the `403 ... bigquery.jobs.create` error). Every HERMES dataset (`hermes_union`, `hermes`, `ix_data`) then resolves in your project; the `measurement-lab.*` sources are never retargeted. In production one date reads roughly 450 GiB, so budget a few dollars per date at on-demand pricing.
 3. **Credentials** for that account: `gcloud auth application-default login`, or a service-account key mounted as shown below.
 
-**What works without any cloud access:** the offline test suite, which covers the statistical UDFs, golden SQL/Python fixtures and query rendering: `PYTHONPATH=src pytest -m "not bq" tests`.
+**What works without any cloud access:** the [offline demo](#try-it-without-cloud-access) and the offline test suite, which covers the statistical UDFs, golden SQL/Python fixtures and query rendering: `PYTHONPATH=src pytest -m "not bq" tests`.
 
 **Setting up a fresh project:** HERMES does not create its own tables. [`docs/initial_configuration.md`](docs/initial_configuration.md) walks through it, and [`scripts/init_project.sh`](scripts/init_project.sh) creates the three datasets and 28 tables from schemas exported from M-Lab's deployment, and loads the two static reference tables, including M-Lab's metro polygons (`hermes.metro_polygons_v2`, downloaded from a GitHub release and checksum-verified).
 

@@ -343,7 +343,7 @@ def tomo(monkeypatch):
 
     monkeypatch.setattr(ct.bigquery, "Client", lambda **kw: Client())
     monkeypatch.setattr(ct, "run_greedy_set_cover", lambda *a, **k: calls.append("P2") or ([], 1))
-    monkeypatch.setattr(ct, "attribute_unexplained", lambda *a, **k: [])
+    monkeypatch.setattr(ct, "path_local_rows", lambda *a, **k: [])
     monkeypatch.setattr(ct, "compute_hyperedges", lambda *a, **k: calls.append("P3"))
     monkeypatch.setattr(
         ct, "run_mixed_granularity_cover", lambda *a, **k: calls.append("P4") or ([], [])

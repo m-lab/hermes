@@ -19,6 +19,7 @@ import datetime as _dt
 import logging
 import math
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -176,33 +177,45 @@ def _deterministic_mode(values: pd.Series):
 OUTPUT_TABLE = _dataset_table("correlation_hyperedges_tomography_v2")
 
 
-def attribute_unexplained(
+def download_unexplained_hops(
     client,
     day_str: str,
-    explained_pairs: set[str],
-    anomalous_pairs: set[str],
     *,
     project_id: str = PROJECT_ID,
     dataset: str = DEFAULT_DATASET,
-) -> list[dict]:
-    """Path-local culprits for ANOMALOUS src_dst_pairs not covered by set-cover.
-
-    `anomalous_pairs` bounds attribution to the day's anomalous groups only — without
-    it, the hops query (which carries every measurement's path) would emit a culprit
-    for tens of thousands of non-anomalous pairs.
-    """
-    from hermes.pipeline.path_local_attribution import localize_on_path
-
-    targets = anomalous_pairs - explained_pairs
-    if not targets:
-        return []
+) -> pd.DataFrame:
+    """Per-hop latency flags of the day's anomalous measurements (path-local input)."""
     sql = _load_dataset_query(
         "06_correlation_tomography_unexplained_hops_union.sql",
         {"DAY": day_str},
         project_id=project_id,
         dataset=dataset,
     )
-    hops_df = _read_df(client.query(sql))
+    return _read_df(client.query(sql))
+
+
+def path_local_rows(
+    load_hops: Callable[[], pd.DataFrame],
+    day_str: str,
+    explained_pairs: set[str],
+    anomalous_pairs: set[str],
+) -> list[dict]:
+    """Path-local culprits for ANOMALOUS src_dst_pairs not covered by set-cover.
+
+    `anomalous_pairs` bounds attribution to the day's anomalous groups only — without
+    it, the hops query (which carries every measurement's path) would emit a culprit
+    for tens of thousands of non-anomalous pairs.
+
+    ``load_hops`` returns the unexplained-hops frame
+    (:func:`download_unexplained_hops`, or a local file offline). It is called only
+    when some anomalous pair is unexplained, so nothing is downloaded otherwise.
+    """
+    from hermes.pipeline.path_local_attribution import localize_on_path
+
+    targets = anomalous_pairs - explained_pairs
+    if not targets:
+        return []
+    hops_df = load_hops()
     if hops_df.empty:
         return []
     rows: list[dict] = []
@@ -726,15 +739,40 @@ def compute_hyperedges(
 
     # Download all_edges_per_node (unless a preloaded frame was passed in)
     if all_edges is None:
-        logger.info("  Phase 3: downloading all_edges_per_node...")
-        sql = _load_dataset_query(
-            "06_correlation_tomography_all_edges_union.sql",
-            {"DAY": day_str},
-            project_id=project_id,
-            dataset=dataset,
-        )
-        all_edges = _read_df(client.query(sql))
-        logger.info(f"  Downloaded {len(all_edges):,} node-edge rows")
+        all_edges = download_all_edges(client, day_str, project_id=project_id, dataset=dataset)
+
+    output_rows = build_hyperedge_rows(culprit_rows, all_edges)
+    upload_hyperedges(client, output_rows, project_id=project_id, dataset=dataset)
+
+
+def download_all_edges(
+    client,
+    day_str: str,
+    *,
+    project_id: str = PROJECT_ID,
+    dataset: str = DEFAULT_DATASET,
+) -> pd.DataFrame:
+    """Download the day's all_edges_per_node frame (node endpoints of every edge)."""
+    logger.info("  Phase 3: downloading all_edges_per_node...")
+    sql = _load_dataset_query(
+        "06_correlation_tomography_all_edges_union.sql",
+        {"DAY": day_str},
+        project_id=project_id,
+        dataset=dataset,
+    )
+    all_edges = _read_df(client.query(sql))
+    logger.info(f"  Downloaded {len(all_edges):,} node-edge rows")
+    return all_edges
+
+
+def build_hyperedge_rows(culprit_rows: list[dict], all_edges: pd.DataFrame) -> list[dict]:
+    """Pure core of :func:`compute_hyperedges`: one output row per culprit edge.
+
+    Computes per-node culprit fractions at ASN-metro, ASN, metro and IXP
+    granularity. Returns ``[]`` when there are no culprits.
+    """
+    if not culprit_rows:
+        return []
 
     # --- Node counts at 3 granularities ---
     def node_counts(df, from_col, to_col, name):
@@ -937,7 +975,19 @@ def compute_hyperedges(
 
         output_rows.append(_sanitize_for_json(row))
 
-    # Upload to BigQuery
+    return output_rows
+
+
+def upload_hyperedges(
+    client,
+    output_rows: list[dict],
+    *,
+    project_id: str = PROJECT_ID,
+    dataset: str = DEFAULT_DATASET,
+) -> None:
+    """Stream hyperedge rows to correlation_hyperedges_tomography_v2."""
+    if not output_rows:
+        return
     output_table = _dataset_table(
         "correlation_hyperedges_tomography_v2", project_id=project_id, dataset=dataset
     )
@@ -1429,6 +1479,93 @@ def upload_entity_stats(
 
 
 # =========================================================================
+# Pure Phase-D compute (shared by the BigQuery orchestrator and the offline demo)
+# =========================================================================
+
+
+def anomalous_pairs_of(edges_df: pd.DataFrame) -> set[str]:
+    """src_dst_pairs with at least one anomalous edge row."""
+    return set(edges_df.loc[edges_df["path_type"] == "anomalous", "src_dst_pair"].unique())
+
+
+def compute_culprits(
+    edges_df: pd.DataFrame,
+    load_hops: Callable[[], pd.DataFrame],
+    day_str: str,
+    *,
+    max_iterations: int = 200,
+    no_progress_limit: int = 5,
+) -> list[dict]:
+    """Phase 2: greedy set-cover, then path-local attribution of what it left unexplained."""
+    logger.info(f"[{day_str}] Phase 2: greedy set-cover...")
+    culprits, _total_anomalies = run_greedy_set_cover(
+        edges_df,
+        day_str=day_str,
+        max_iterations=max_iterations,
+        no_progress_limit=no_progress_limit,
+    )
+
+    # Path-local pass: attribute the anomalous groups the set-cover couldn't explain.
+    explained = {p for c in culprits for p in c.get("anomalous_src_dst_pairs_impacted", [])}
+    path_local = path_local_rows(load_hops, day_str, explained, anomalous_pairs_of(edges_df))
+    logger.info(f"[{day_str}] Path-local attributions: {len(path_local)}")
+    return culprits + path_local
+
+
+def compute_multigranularity(
+    edges_df: pd.DataFrame,
+    all_edges: pd.DataFrame,
+    load_hops: Callable[[], pd.DataFrame],
+    day_str: str,
+) -> tuple[list[dict], list[dict]]:
+    """Phase 4: multi-granularity cover plus its path-local tail.
+
+    Returns ``(culprits, entity_stats)`` for correlation_culprits_multigranularity
+    and correlation_entity_stats_multigranularity.
+    """
+    logger.info(f"[{day_str}] Phase 4: multi-granularity cover...")
+    anomalous_pairs = anomalous_pairs_of(edges_df)
+    multigran, entity_stats = run_mixed_granularity_cover(edges_df, all_edges, day_str)
+    # Fold in path-local attribution for anomalies the correlation cover left
+    # unexplained (singletons), so the table is the complete attribution.
+    explained_mg = {p for c in multigran for p in c.get("anomalous_src_dst_pairs_impacted", [])}
+    pl_mg = path_local_rows(load_hops, day_str, explained_mg, anomalous_pairs)
+    for r in pl_mg:
+        impacted = r.get("anomalous_src_dst_pairs_impacted", [])
+        multigran.append(
+            {
+                "day": day_str,
+                "partition_date": day_str,
+                "information_source": r.get("information_source"),
+                "granularity": "edge",
+                "entity": r.get("canonical_edge"),
+                "attribution_method": "path_local",
+                "demoted_from": None,
+                "iteration_number": None,
+                "anomalies_explained": len(impacted),
+                "ratio_anomaly": None,
+                "p_value": None,
+                "odds_ratio": None,
+                "support_anomalous": None,
+                "support_healthy": None,
+                "anomalous_src_dst_pairs_impacted": impacted,
+            }
+        )
+    # recompute cumulative over the combined list
+    cum = 0
+    total = len(anomalous_pairs) or 1
+    for c in multigran:
+        cum += c.get("anomalies_explained", 0)
+        c["cumulative_anomalies_explained"] = cum
+        c["cumulative_fraction_explained"] = cum / total
+    logger.info(
+        f"[{day_str}] Phase 4: {len(multigran)} culprits "
+        f"({len(pl_mg)} path-local), {cum}/{total} explained"
+    )
+    return multigran, entity_stats
+
+
+# =========================================================================
 # Orchestrator
 # =========================================================================
 
@@ -1508,49 +1645,23 @@ def run_correlation_tomography(
     # Phase 1: SQL → download edges
     edges_df = download_edges(client, day_str, project_id=project_id, dataset=dataset)
 
-    anomalous_pairs = set(
-        edges_df.loc[edges_df["path_type"] == "anomalous", "src_dst_pair"].unique()
-    )
+    def load_hops() -> pd.DataFrame:
+        return download_unexplained_hops(client, day_str, project_id=project_id, dataset=dataset)
 
     culprits: list[dict] = []
     if not hyperedges_done:
-        # Phase 2: Python set-cover
-        logger.info(f"[{day_str}] Phase 2: greedy set-cover...")
-        culprits, total_anomalies = run_greedy_set_cover(
+        culprits = compute_culprits(
             edges_df,
-            day_str=day_str,
+            load_hops,
+            day_str,
             max_iterations=max_iterations,
             no_progress_limit=no_progress_limit,
         )
 
-        # Path-local pass: attribute the anomalous groups the set-cover couldn't explain.
-        explained = {p for c in culprits for p in c.get("anomalous_src_dst_pairs_impacted", [])}
-        path_local = attribute_unexplained(
-            client,
-            day_str,
-            explained,
-            anomalous_pairs,
-            project_id=project_id,
-            dataset=dataset,
-        )
-        logger.info(f"[{day_str}] Path-local attributions: {len(path_local)}")
-        culprits = culprits + path_local
-
     # Phase 3: hyperedges computation + upload. Download all_edges_per_node ONCE
     # and reuse it for both the edge-level hyperedge stats and the
     # multi-granularity cover (avoids a second multi-GB scan/download).
-    logger.info(f"[{day_str}] Phase 3: downloading all_edges_per_node...")
-    all_edges = _read_df(
-        client.query(
-            _load_dataset_query(
-                "06_correlation_tomography_all_edges_union.sql",
-                {"DAY": day_str},
-                project_id=project_id,
-                dataset=dataset,
-            )
-        )
-    )
-    logger.info(f"  Downloaded {len(all_edges):,} node-edge rows")
+    all_edges = download_all_edges(client, day_str, project_id=project_id, dataset=dataset)
 
     if not hyperedges_done:
         logger.info(f"[{day_str}] Phase 3: hyperedge summary...")
@@ -1565,52 +1676,8 @@ def run_correlation_tomography(
 
     # Phase 4: multi-granularity cover (edge→node→AS→metro→IXP) + path-local tail.
     if write_multigranularity and not multigran_done:
-        logger.info(f"[{day_str}] Phase 4: multi-granularity cover...")
-        multigran, entity_stats = run_mixed_granularity_cover(edges_df, all_edges, day_str)
+        multigran, entity_stats = compute_multigranularity(edges_df, all_edges, load_hops, day_str)
         upload_entity_stats(client, entity_stats, day_str, project_id=project_id, dataset=dataset)
-        # Fold in path-local attribution for anomalies the correlation cover left
-        # unexplained (singletons), so the table is the complete attribution.
-        explained_mg = {p for c in multigran for p in c.get("anomalous_src_dst_pairs_impacted", [])}
-        pl_mg = attribute_unexplained(
-            client,
-            day_str,
-            explained_mg,
-            anomalous_pairs,
-            project_id=project_id,
-            dataset=dataset,
-        )
-        for r in pl_mg:
-            impacted = r.get("anomalous_src_dst_pairs_impacted", [])
-            multigran.append(
-                {
-                    "day": day_str,
-                    "partition_date": day_str,
-                    "information_source": r.get("information_source"),
-                    "granularity": "edge",
-                    "entity": r.get("canonical_edge"),
-                    "attribution_method": "path_local",
-                    "demoted_from": None,
-                    "iteration_number": None,
-                    "anomalies_explained": len(impacted),
-                    "ratio_anomaly": None,
-                    "p_value": None,
-                    "odds_ratio": None,
-                    "support_anomalous": None,
-                    "support_healthy": None,
-                    "anomalous_src_dst_pairs_impacted": impacted,
-                }
-            )
-        # recompute cumulative over the combined list
-        cum = 0
-        total = len(anomalous_pairs) or 1
-        for c in multigran:
-            cum += c.get("anomalies_explained", 0)
-            c["cumulative_anomalies_explained"] = cum
-            c["cumulative_fraction_explained"] = cum / total
-        logger.info(
-            f"[{day_str}] Phase 4: {len(multigran)} culprits "
-            f"({len(pl_mg)} path-local), {cum}/{total} explained"
-        )
         upload_multigranularity(client, multigran, day_str, project_id=project_id, dataset=dataset)
 
     logger.info(f"[{day_str}] Done")

@@ -54,6 +54,7 @@ hermes-tomography = "hermes.pipeline.correlation_tomography:main"
 hermes-budget = "hermes.pipeline.budget:main"
 hermes-refresh-topology = "hermes.pipeline.refresh_topology_tables:main"
 hermes-table-rerun = "hermes.pipeline.table_rerun:main"
+hermes-offline-demo = "hermes.pipeline.offline_demo:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hermes"]
