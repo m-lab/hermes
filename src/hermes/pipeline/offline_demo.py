@@ -32,7 +32,7 @@ import json
 import logging
 import math
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -83,10 +83,16 @@ def run_sample(sample: Path) -> dict[str, list[dict]]:
     }
 
 
+#: Relative tolerance for floats. p-values from scipy differ in the last bits
+#: across CPUs and library builds (x86_64 vs arm64 disagreed at ~1e-16 relative);
+#: a real change in the pipeline's output is many orders of magnitude larger.
+REL_TOL = 1e-9
+
+
 def _normalize(value: Any) -> Any:
-    """Canonical form for comparison: numpy scalars unwrapped, floats rounded to 12
-    significant digits, NaN/inf as None, and None-valued keys dropped (BigQuery
-    returns every schema column, so a key the code never set reads back as None).
+    """Canonical form for comparison: numpy scalars unwrapped, NaN/inf as None, and
+    None-valued keys dropped (BigQuery returns every schema column, so a key the
+    code never set reads back as None).
 
     Integral floats become ints. pandas turns an integer column with gaps into
     float64 (``iteration_number`` is 2.0 once path-local rows, which have none, join
@@ -97,8 +103,7 @@ def _normalize(value: Any) -> Any:
     if isinstance(value, float):
         if math.isnan(value) or math.isinf(value):
             return None
-        rounded = float(f"{value:.12g}")
-        return int(rounded) if rounded.is_integer() else rounded
+        return int(value) if value.is_integer() else value
     if isinstance(value, dict):
         out = {k: _normalize(v) for k, v in value.items()}
         return {k: v for k, v in out.items() if v is not None}
@@ -109,15 +114,41 @@ def _normalize(value: Any) -> Any:
     return value
 
 
-def _canonical(rows: list[dict]) -> Counter[str]:
-    return Counter(json.dumps(_normalize(r), sort_keys=True, default=str) for r in rows)
+def _split(value: Any, floats: list[float]) -> Any:
+    """Replace each float with a placeholder, collecting the floats in key order
+    (sorted, so two rows with the same fields line their floats up)."""
+    if isinstance(value, float):
+        floats.append(value)
+        return "<float>"
+    if isinstance(value, dict):
+        return {k: _split(value[k], floats) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_split(v, floats) for v in value]
+    return value
 
 
 def compare(actual: list[dict], expected: list[dict]) -> tuple[int, int, int]:
-    """Return (matched, only_in_actual, only_in_expected) row counts (order-insensitive)."""
-    a, e = _canonical(actual), _canonical(expected)
-    matched = sum((a & e).values())
-    return matched, sum((a - e).values()), sum((e - a).values())
+    """Return (matched, only_in_actual, only_in_expected) row counts (order-insensitive).
+
+    Everything except floats must match exactly; floats must agree within
+    :data:`REL_TOL`.
+    """
+    groups: dict[str, tuple[list[list[float]], list[list[float]]]] = defaultdict(lambda: ([], []))
+    for side, rows in enumerate((actual, expected)):
+        for row in rows:
+            floats: list[float] = []
+            shape = json.dumps(_split(_normalize(row), floats), sort_keys=True, default=str)
+            groups[shape][side].append(floats)
+    matched = 0
+    for a_rows, e_rows in groups.values():
+        unused = list(e_rows)
+        for a in a_rows:
+            for i, e in enumerate(unused):
+                if all(math.isclose(x, y, rel_tol=REL_TOL) for x, y in zip(a, e, strict=True)):
+                    matched += 1
+                    del unused[i]
+                    break
+    return matched, len(actual) - matched, len(expected) - matched
 
 
 def main(argv: list[str] | None = None) -> int:

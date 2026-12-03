@@ -49,6 +49,12 @@ def test_compare_is_on_value_not_python_type():
     assert od.compare([{"iteration_number": 2.5}], [{"iteration_number": 2}]) == (0, 1, 1)
 
 
+def test_compare_tolerates_last_bit_float_noise():
+    # The same Fisher p-value computed on x86_64 and on arm64 (observed 2026-12-03).
+    assert od.compare([{"p": 3.725066390654998e-05}], [{"p": 3.7250663906550e-05}]) == (1, 0, 0)
+    assert od.compare([{"p": 3.7250e-05}], [{"p": 3.7251e-05}]) == (0, 1, 1)
+
+
 def test_cli_exits_zero_and_writes_outputs(tmp_path, capsys):
     assert od.main(["--out", str(tmp_path)]) == 0
     assert "All outputs match." in capsys.readouterr().out
