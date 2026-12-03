@@ -44,7 +44,7 @@ from hermes.pipeline import temporal_verdict as tv
 logger = logging.getLogger(__name__)
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
-DEFAULT_SAMPLE = SAMPLES / "phase_d_2026-12-01_NO"
+DEFAULT_SAMPLE = SAMPLES / "phase_d_2026-12-01_BR"
 
 #: Output name -> BigQuery table it corresponds to in production.
 OUTPUTS = {
@@ -86,11 +86,19 @@ def run_sample(sample: Path) -> dict[str, list[dict]]:
 def _normalize(value: Any) -> Any:
     """Canonical form for comparison: numpy scalars unwrapped, floats rounded to 12
     significant digits, NaN/inf as None, and None-valued keys dropped (BigQuery
-    returns every schema column, so a key the code never set reads back as None)."""
+    returns every schema column, so a key the code never set reads back as None).
+
+    Integral floats become ints. pandas turns an integer column with gaps into
+    float64 (``iteration_number`` is 2.0 once path-local rows, which have none, join
+    the frame); BigQuery stores that 2.0 in its INTEGER column and returns 2. The
+    values agree, so the comparison is on value, not on Python type."""
     if hasattr(value, "item") and not isinstance(value, (list, dict, str)):
         value = value.item()
     if isinstance(value, float):
-        return None if math.isnan(value) or math.isinf(value) else float(f"{value:.12g}")
+        if math.isnan(value) or math.isinf(value):
+            return None
+        rounded = float(f"{value:.12g}")
+        return int(rounded) if rounded.is_integer() else rounded
     if isinstance(value, dict):
         out = {k: _normalize(v) for k, v in value.items()}
         return {k: v for k, v in out.items() if v is not None}

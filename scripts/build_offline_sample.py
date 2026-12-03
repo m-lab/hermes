@@ -16,7 +16,7 @@ Usage (from the repo root, as an identity that can create datasets in
 mlab-collaboration)::
 
     PYTHONPATH=src python scripts/build_offline_sample.py \
-        src/hermes/samples/phase_d_2026-12-01_NO scripts/schemas [step]
+        src/hermes/samples/phase_d_2026-12-01_BR scripts/schemas [step]
 
 Write ``manifest.json`` by hand afterwards (day, filter, reference commit, date), and
 regenerate whenever Phase D's output changes: tests/test_offline_demo.py fails until
@@ -37,7 +37,7 @@ from hermes.pipeline.tomography import run_tomography
 
 PROJECT = "mlab-collaboration"
 DAY = "2026-12-01"
-COUNTRY = "NO"
+COUNTRY = os.environ.get("HERMES_SAMPLE_COUNTRY", "BR")
 # Throwaway dataset. Override with HERMES_SAMPLE_DATASET: BigQuery streaming inserts
 # fail for minutes into a table deleted and recreated under the same name.
 DS = os.environ.get("HERMES_SAMPLE_DATASET", "ae_sample_20261201")

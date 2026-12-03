@@ -48,7 +48,7 @@ GitHub's "Cite this repository" button (top-right) is backed by [`CITATION.cff`]
 
 ## Try it without cloud access
 
-HERMES's localization stage (Phase D: greedy set-cover tomography, path-local fallback, multi-granularity cover, reroute-vs-congestion verdicts) runs fully offline on a shipped sample: one real day (2026-12-01) of M-Lab data for clients in Norway, 372 KB in [`src/hermes/samples/`](src/hermes/samples/). No Google account, credentials or network access are needed.
+HERMES's localization stage (Phase D: greedy set-cover tomography, path-local fallback, multi-granularity cover, reroute-vs-congestion verdicts) runs fully offline on a shipped sample: one real day (2026-12-01) of M-Lab data for clients in Brazil (1.04 million measurement rows, 217 anomalous client groups), 6.3 MB in [`src/hermes/samples/`](src/hermes/samples/). No Google account, credentials or network access are needed.
 
 **With Docker** (any machine with Docker; the build needs network access once, the run does not):
 
@@ -69,15 +69,15 @@ The demo calls the same functions the nightly pipeline calls and checks its four
 
 ```
   Check against the BigQuery pipeline's output for the same input:
-    OK   correlation_hyperedges_tomography_v2         36/36 rows
-    OK   correlation_culprits_multigranularity        14/14 rows
-    OK   correlation_entity_stats_multigranularity    127/127 rows
-    OK   temporal_path_verdicts                       16/16 rows
+    OK   correlation_hyperedges_tomography_v2         175/175 rows
+    OK   correlation_culprits_multigranularity        142/142 rows
+    OK   correlation_entity_stats_multigranularity    834/834 rows
+    OK   temporal_path_verdicts                       227/227 rows
 
   All outputs match.
 ```
 
-Any difference is reported per table and the command exits with status 1. We verified the Docker steps above on a fresh Debian 12 VM with no Google credentials, running the container with `--network none`. The sample's [`manifest.json`](src/hermes/samples/phase_d_2026-12-01_NO/manifest.json) records where the data comes from; [`scripts/build_offline_sample.py`](scripts/build_offline_sample.py) regenerates it (that step needs BigQuery access).
+Any difference is reported per table and the command exits with status 1. We verified the Docker steps above on a fresh Debian 12 VM with no Google credentials, running the container with `--network none`. The sample's [`manifest.json`](src/hermes/samples/phase_d_2026-12-01_BR/manifest.json) records where the data comes from; [`scripts/build_offline_sample.py`](scripts/build_offline_sample.py) regenerates it (that step needs BigQuery access).
 
 The earlier stages (steps 01–05: joining speed tests with traceroutes, anomaly detection, path mapping) are BigQuery SQL and need the data access below.
 
@@ -86,7 +86,7 @@ The earlier stages (steps 01–05: joining speed tests with traceroutes, anomaly
 HERMES reads M-Lab's measurement data from BigQuery and writes its results back to BigQuery. Running it needs three things.
 
 1. **M-Lab data access (free).** Join the [M-Lab Discuss group](https://groups.google.com/a/measurementlab.net/g/discuss) with the Google account you will use. Membership grants query access to the `measurement-lab` project, and queries billed there are free. Details: [M-Lab BigQuery quickstart](https://www.measurementlab.net/data/docs/bq/quickstart/).
-2. **A Google Cloud project of your own, with billing enabled.** The pipeline creates and writes tables, which `measurement-lab` does not allow, so jobs run in your project and are billed to you. Select it with `HERMES_PROJECT=<your-project>`; it defaults to `mlab-collaboration`, M-Lab's deployment, which outside accounts cannot use (that is the `403 ... bigquery.jobs.create` error). Every HERMES dataset (`hermes_union`, `hermes`, `ix_data`) then resolves in your project; the `measurement-lab.*` sources are never retargeted. In production one date reads roughly 450 GiB, so budget a few dollars per date at on-demand pricing.
+2. **A Google Cloud project of your own, with billing enabled, selected with `HERMES_PROJECT=<your-project>`. This is required outside M-Lab.** The pipeline creates and writes tables, which `measurement-lab` does not allow, so its jobs run in your project and are billed to you. Without `HERMES_PROJECT` it targets M-Lab's own deployment, `mlab-collaboration`, which outside accounts cannot use: it then stops at startup and says so, instead of failing later with `403 ... bigquery.jobs.create permission in project mlab-collaboration`. With it set, every HERMES dataset (`hermes_union`, `hermes`, `ix_data`) resolves in your project; the `measurement-lab.*` sources are never retargeted. In production one date reads roughly 450 GiB, so budget a few dollars per date at on-demand pricing.
 3. **Credentials** for that account: `gcloud auth application-default login`, or a service-account key mounted as shown below.
 
 **What works without any cloud access:** the [offline demo](#try-it-without-cloud-access) and the offline test suite, which covers the statistical UDFs, golden SQL/Python fixtures and query rendering: `PYTHONPATH=src pytest -m "not bq" tests`.

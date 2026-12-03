@@ -43,6 +43,12 @@ def test_compare_detects_a_missing_row(results):
     assert od.compare(results["hyperedges"][1:], expected)[1:] == (0, 1)
 
 
+def test_compare_is_on_value_not_python_type():
+    # An INTEGER column streamed as 2.0 (pandas float64) reads back from BigQuery as 2.
+    assert od.compare([{"iteration_number": 2.0}], [{"iteration_number": 2}]) == (1, 0, 0)
+    assert od.compare([{"iteration_number": 2.5}], [{"iteration_number": 2}]) == (0, 1, 1)
+
+
 def test_cli_exits_zero_and_writes_outputs(tmp_path, capsys):
     assert od.main(["--out", str(tmp_path)]) == 0
     assert "All outputs match." in capsys.readouterr().out
