@@ -143,10 +143,6 @@ GROUP BY partition_date ORDER BY partition_date;
 
 ## Known gaps
 
-- The pipeline also reads `measurement-lab.revtr_raw.revtr1` and
-  `measurement-lab.autojoin_autoload_v2_ndt.scamper2_union`. We have not
-  confirmed that M-Lab Discuss membership covers them; ask on the Discuss group
-  if your account cannot see them.
 - `hermes.metro_polygons_v2` ships as M-Lab's build; rebuilding it from scratch
   still needs two non-public M-Lab tables (see step 3).
 - Without `giga_school_ips` the GIGA subset holds only `giga-meter` client tests.
