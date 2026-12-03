@@ -8,7 +8,7 @@ from collections.abc import Set as AbstractSet
 from datetime import date, datetime, timedelta
 from typing import Literal, cast
 
-from google.api_core.exceptions import BadRequest, NotFound
+from google.api_core.exceptions import BadRequest, Forbidden, NotFound
 from google.auth import default
 from google.cloud import bigquery
 
@@ -243,6 +243,32 @@ def print_active_credentials() -> None:
         logger.info(f"Authenticated as service account: {account_info}")
     else:
         logger.info(f"Authenticated as user: {creds}")
+
+
+def check_project_access(project_id: str, client: bigquery.Client | None = None) -> None:
+    """Stop with instructions if the caller cannot run BigQuery jobs in ``project_id``.
+
+    Without ``HERMES_PROJECT`` the pipeline targets M-Lab's deployment
+    (``settings.DEFAULT_PROJECT``), where outside accounts lack ``bigquery.jobs.create``.
+    The first real query would then fail mid-run with a bare 403; a dry run (free,
+    but subject to the same permission check) turns that into this message.
+    """
+    client = client or bigquery.Client(project=project_id)
+    try:
+        client.query("SELECT 1", job_config=bigquery.QueryJobConfig(dry_run=True))
+    except Forbidden as exc:
+        hint = (
+            "HERMES_PROJECT is not set, so HERMES targeted M-Lab's own deployment. "
+            if project_id == settings.DEFAULT_PROJECT and not settings.project_overridden()
+            else ""
+        )
+        raise SystemExit(
+            f"Cannot run BigQuery jobs in project '{project_id}' with these credentials.\n"
+            f"{hint}Set HERMES_PROJECT to a Google Cloud project where you can run jobs "
+            "(billing enabled), e.g. -e HERMES_PROJECT=my-project, and create its tables "
+            "with scripts/init_project.sh. See 'Data access' in README.md.\n"
+            f"BigQuery said: {exc.errors[0].get('message') if exc.errors else exc.message}"
+        ) from None
 
 
 def get_existing_dates(project_id: str, table_name: str, lo: date, hi: date) -> set[date]:
@@ -2058,6 +2084,7 @@ def main() -> None:
 
     print_active_credentials()
     logger.info(f"BigQuery project: {project_id} (set HERMES_PROJECT to change)")
+    check_project_access(project_id)
 
     # Parse dates
     if args.start_date:

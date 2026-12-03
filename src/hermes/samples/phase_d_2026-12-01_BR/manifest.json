@@ -1,0 +1,17 @@
+{
+  "day": "2026-12-01",
+  "description": "Real M-Lab data, 2026-12-01, clients in Brazil (src_country = 'BR'): 1,042,429 measurement rows, 217 anomalous client groups.",
+  "provenance": "measured",
+  "source_table": "mlab-collaboration.hermes_union.events_with_as_and_geoloc",
+  "filter": "partition_date = '2026-12-01' AND src_country = 'BR'",
+  "inputs": {
+    "edges.parquet": "06_correlation_tomography_prepare_union.sql",
+    "unexplained_hops.parquet": "06_correlation_tomography_unexplained_hops_union.sql",
+    "all_edges.parquet": "06_correlation_tomography_all_edges_union.sql",
+    "prevalences.parquet": "05_temporal_edge_prevalences_union.sql"
+  },
+  "expected": "Tables written by the BigQuery Phase D (run_tomography + temporal verdicts, as in union._run_tomography_worker) on the same filtered input, read back from BigQuery.",
+  "reference_code": "m-lab/hermes 088d81b (main; deployed on hermes-ec2 at generation time)",
+  "generated_by": "scripts/build_offline_sample.py (HERMES_SAMPLE_COUNTRY=BR)",
+  "generated_on": "2026-12-02"
+}
