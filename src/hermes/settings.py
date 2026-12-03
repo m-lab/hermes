@@ -53,4 +53,9 @@ def resolve_project(environ: dict[str, str] | None = None) -> str:
     return value
 
 
+def project_overridden(environ: dict[str, str] | None = None) -> bool:
+    """True when ``HERMES_PROJECT`` is set (non-empty)."""
+    return bool((os.environ if environ is None else environ).get("HERMES_PROJECT", "").strip())
+
+
 PROJECT = resolve_project()

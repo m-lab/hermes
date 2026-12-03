@@ -182,8 +182,8 @@ Pass it via `--env-file` or `-e IPINFO_TOKEN=xxx`.
 **BigQuery authentication errors**
 Either mount a service account key or ensure the VM has an attached service account with BigQuery access to `$HERMES_PROJECT`.
 
-**`403 ... User does not have bigquery.jobs.create permission in project mlab-collaboration`**
-`HERMES_PROJECT` is unset, so the pipeline is targeting M-Lab's own deployment. Set it to a project you can run jobs in; see **Data access** in [README.md](README.md).
+**`Cannot run BigQuery jobs in project 'mlab-collaboration'`** (older versions: `403 ... User does not have bigquery.jobs.create permission in project mlab-collaboration`)
+`HERMES_PROJECT` is unset, so the pipeline is targeting M-Lab's own deployment. Set it to a project you can run jobs in (`-e HERMES_PROJECT=my-project`); see **Data access** in [README.md](README.md). The pipeline checks this at startup with a free dry-run query, before doing any work.
 
 **"WARNING: iso_code_2 not found"**
 The RIPE IPMap country codes file is missing from the cache. It should be copied automatically on first run. If not, check that the Docker image built correctly.
