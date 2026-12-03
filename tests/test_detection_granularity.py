@@ -122,6 +122,7 @@ def test_daily_resume_skips_complete_legacy_day_and_runs_missing_day(monkeypatch
         ],
     )
     monkeypatch.setattr(union, "print_active_credentials", lambda: None)
+    monkeypatch.setattr(union, "check_project_access", lambda project_id: None)
     monkeypatch.setattr(union, "get_existing_dates", lambda *args: {date(2026, 8, 10)})
     monkeypatch.setattr(union, "check_giga_order", lambda *args, **kwargs: {})
     monkeypatch.setattr(
