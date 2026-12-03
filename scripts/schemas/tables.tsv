@@ -3,7 +3,7 @@
 hermes	as_metadata	-	-	false	refresh_topology_tables --as-metadata (CAIDA AS-rank + PeeringDB; monthly)
 hermes	geolocation	-	-	false	pipeline enrichment (HOIHO router geolocation, IPv4 pass)
 hermes	hoiho_lookups	-	-	false	pipeline enrichment (HOIHO lookup cache: every hostname asked, hit or miss)
-hermes	metro_polygons_v2	-	country_code,state_code	false	cleaning_polygons build --upload (one-time)
+hermes	metro_polygons_v2	-	country_code,state_code	false	seed: init_project.sh loads M-Lab's build from a GitHub release (or cleaning_polygons build --upload)
 hermes	site_to_state	-	-	false	init_project.sh loads scripts/schemas/data/hermes.site_to_state.csv
 hermes	unified_ip_to_as	-	-	false	refresh_topology_tables (RouteViews pfx2as; daily)
 hermes	unified_ip_to_as_ipv6	partition_date	-	false	refresh_topology_tables --ip-version ipv6 (RouteViews; daily)

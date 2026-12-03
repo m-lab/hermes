@@ -56,9 +56,9 @@ HERMES reads M-Lab's measurement data from BigQuery and writes its results back 
 
 **What works without any cloud access:** the offline test suite, which covers the statistical UDFs, golden SQL/Python fixtures and query rendering: `PYTHONPATH=src pytest -m "not bq" tests`.
 
-**Setting up a fresh project:** HERMES does not create its own tables. [`docs/initial_configuration.md`](docs/initial_configuration.md) walks through it, and [`scripts/init_project.sh`](scripts/init_project.sh) creates the three datasets and 28 tables from schemas exported from M-Lab's deployment. One input is not yet reproducible from public data: the metro polygon table (`hermes.metro_polygons_v2`) is built from M-Lab tables that are not public.
+**Setting up a fresh project:** HERMES does not create its own tables. [`docs/initial_configuration.md`](docs/initial_configuration.md) walks through it, and [`scripts/init_project.sh`](scripts/init_project.sh) creates the three datasets and 28 tables from schemas exported from M-Lab's deployment, and loads the two static reference tables, including M-Lab's metro polygons (`hermes.metro_polygons_v2`, downloaded from a GitHub release and checksum-verified).
 
-The pipeline also reads `measurement-lab.revtr_raw.revtr1` and `measurement-lab.autojoin_autoload_v2_ndt.scamper2_union`. We have not confirmed that Discuss-group membership covers them; if your account cannot see them, ask on the Discuss group.
+Discuss-group membership covers every M-Lab source HERMES reads (`ndt.ndt7_union`, `ndt.scamper1`, `ndt_raw.hopannotation2`, `revtr_raw.revtr1`, `autojoin_autoload_v2_ndt.scamper2_union`): verified 2026-12-02 from an ordinary Google account with no other M-Lab access. Until you join, queries fail with `User does not have bigquery.jobs.create permission in project measurement-lab`; membership can take a few minutes to take effect.
 
 ## Run HERMES with Docker
 
