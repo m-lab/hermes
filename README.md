@@ -50,12 +50,36 @@ GitHub's "Cite this repository" button (top-right) is backed by [`CITATION.cff`]
 
 HERMES's localization stage (Phase D: greedy set-cover tomography, path-local fallback, multi-granularity cover, reroute-vs-congestion verdicts) runs fully offline on a shipped sample: one real day (2026-12-01) of M-Lab data for clients in Norway, 372 KB in [`src/hermes/samples/`](src/hermes/samples/). No Google account, credentials or network access are needed.
 
+**With Docker** (any machine with Docker; the build needs network access once, the run does not):
+
 ```bash
-pip install -e .            # Python 3.14
-hermes-offline-demo         # or, with Docker: docker run --rm --entrypoint hermes-offline-demo hermes-pipeline
+git clone https://github.com/m-lab/hermes.git && cd hermes
+docker build -t hermes-pipeline .
+docker run --rm --network none --entrypoint hermes-offline-demo hermes-pipeline
 ```
 
-The demo calls the same functions the nightly pipeline calls and checks its four outputs, row for row, against the tables the BigQuery pipeline wrote for the same input. It ends with `All outputs match.`; `--out <dir>` also saves the outputs as JSON. The earlier stages (steps 01–05: joining, detection, path mapping) are BigQuery SQL and need the data access below.
+**With Python 3.14:**
+
+```bash
+pip install -e .
+hermes-offline-demo                 # --out <dir> also saves the four outputs as JSON
+```
+
+The demo calls the same functions the nightly pipeline calls and checks its four outputs, row for row, against the tables the BigQuery pipeline wrote for the same input. A successful run ends like this:
+
+```
+  Check against the BigQuery pipeline's output for the same input:
+    OK   correlation_hyperedges_tomography_v2         36/36 rows
+    OK   correlation_culprits_multigranularity        14/14 rows
+    OK   correlation_entity_stats_multigranularity    127/127 rows
+    OK   temporal_path_verdicts                       16/16 rows
+
+  All outputs match.
+```
+
+Any difference is reported per table and the command exits with status 1. We verified the Docker steps above on a fresh Debian 12 VM with no Google credentials, running the container with `--network none`. The sample's [`manifest.json`](src/hermes/samples/phase_d_2026-12-01_NO/manifest.json) records where the data comes from; [`scripts/build_offline_sample.py`](scripts/build_offline_sample.py) regenerates it (that step needs BigQuery access).
+
+The earlier stages (steps 01–05: joining speed tests with traceroutes, anomaly detection, path mapping) are BigQuery SQL and need the data access below.
 
 ## Data access
 
