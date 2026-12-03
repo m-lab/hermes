@@ -36,8 +36,21 @@ scripts/init_project.sh "$HERMES_PROJECT"             # create them
 
 The script creates three datasets in the `US` multi-region (it has to match
 `measurement-lab`, because BigQuery cannot join across locations) and 28 empty
-tables. It skips anything that already exists, so you can re-run it safely.
-Creating empty tables costs nothing.
+tables, and loads the two static reference tables. It skips anything that
+already exists or is already filled, so you can re-run it safely. Creating
+empty tables and loading seeds costs nothing.
+
+**Metro polygons.** `hermes.metro_polygons_v2` maps every geolocated address to
+a metro, and step 04 joins it, so it must be filled. The script downloads M-Lab's
+production build (`2026-08-v2`, 8,437 polygons, ~20 MB) from the
+[`metro-polygons-2026-08-v2`](https://github.com/m-lab/hermes/releases/tag/metro-polygons-2026-08-v2)
+release and checks its SHA-256 before loading it. Geometry is stored as hex WKB;
+every polygon was verified `ST_EQUALS` to production after a load. Offline, or
+behind a proxy, download the file yourself and pass
+`--metro-polygons <file>`. The polygons derive from
+[Natural Earth](https://www.naturalearthdata.com/) (public domain) and
+[WorldPop](https://www.worldpop.org/) 2020 population (CC BY 4.0); see
+[`cleaning_polygons/README.md`](../cleaning_polygons/README.md) for how they are built.
 
 The table definitions are in [`scripts/schemas/`](../scripts/schemas/):
 [`tables.tsv`](../scripts/schemas/tables.tsv) lists each table's partitioning,
@@ -52,8 +65,8 @@ order and types match production.
 | `hermes` | `geolocation`, `hoiho_lookups` | the pipeline's enrichment stage: new rDNS hostnames are looked up in CAIDA HOIHO (IPv4 pass only). `hoiho_lookups` records every hostname asked, matched or not, so each is queried once. The first run in a new project looks up ~30 days of hostnames (about 2.5M in M-Lab's deployment, ~250 API requests). |
 | `hermes` | `unified_ip_to_as`, `as_metadata` | step 3 below |
 | `ix_data` | `ixp_members`, `ixp_members_ipv6` | step 3 below |
-| `hermes` | `metro_polygons_v2` | step 3 below |
 | `hermes` | `site_to_state` | loaded by `init_project.sh` from [`scripts/schemas/data/`](../scripts/schemas/data/) |
+| `hermes` | `metro_polygons_v2` | loaded by `init_project.sh`: M-Lab's production build, downloaded from a GitHub release (see below) |
 | `hermes_union` | `giga_school_ips` | GIGA partner data, not public. Leave it empty: the GIGA subset then holds only tests run by the `giga-meter` client. Nothing else changes. |
 | `hermes_union` | `place_canonical_metro` | optional lookup. Empty is safe. |
 
@@ -71,8 +84,8 @@ every partitioned `hermes_union` table. Its `CREATE TABLE IF NOT EXISTS` and
 ## 3. Populate the reference tables the daily run does not write
 
 The daily pipeline refreshes geolocation and reverse DNS itself, but only
-*reads* the IP-to-AS, IXP, AS-metadata and metro-polygon tables. Fill them once
-before the first run.
+*reads* the IP-to-AS, IXP and AS-metadata tables. Fill them once before the
+first run. (The metro polygons were loaded in step 1.)
 
 **IP-to-AS (RouteViews) and IXP membership (PeeringDB)**, for each date you
 plan to process:
@@ -93,19 +106,11 @@ PYTHONPATH=src python -m hermes.pipeline.refresh_topology_tables \
     --date 2026-11-01 --as-metadata --skip-bgp --skip-ixp --mpl-repo ./as-metadata-inputs
 ```
 
-**Metro polygons** (`hermes.metro_polygons_v2`). **Not yet reproducible
-outside M-Lab.** Step 04 inner-joins this table, so it must be populated: an
-empty table drops rows. It is built by
-[`cleaning_polygons/`](../cleaning_polygons/README.md) from Natural Earth and
-WorldPop, but the build also seeds from two M-Lab tables that are not public
-(`hermes.metro_polygons_with_population` and `hermes.state_to_iso2`). Until the
-built table is published, this step cannot be completed from the repository
-alone. With those inputs available, the build follows `HERMES_PROJECT` (or
-`HERMES_BQ_PROJECT`):
-
-```bash
-python -m cleaning_polygons.build --build-version 2026-08-v2 --upload
-```
+**Rebuilding the metro polygons** is optional: step 1 already loaded M-Lab's
+build. [`cleaning_polygons/`](../cleaning_polygons/README.md) holds the build,
+but it also seeds from two M-Lab tables that are not public
+(`hermes.metro_polygons_with_population` and `hermes.state_to_iso2`), so a
+rebuild from the repository alone is not yet possible.
 
 ## 4. Run the pipeline
 
@@ -142,7 +147,8 @@ GROUP BY partition_date ORDER BY partition_date;
   `measurement-lab.autojoin_autoload_v2_ndt.scamper2_union`. We have not
   confirmed that M-Lab Discuss membership covers them; ask on the Discuss group
   if your account cannot see them.
-- `hermes.metro_polygons_v2` cannot yet be rebuilt from public inputs (see step 3).
+- `hermes.metro_polygons_v2` ships as M-Lab's build; rebuilding it from scratch
+  still needs two non-public M-Lab tables (see step 3).
 - Without `giga_school_ips` the GIGA subset holds only `giga-meter` client tests.
   The rest of the pipeline is unaffected.
 - If production schemas change, re-export `scripts/schemas/` so new projects

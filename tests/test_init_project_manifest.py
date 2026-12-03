@@ -72,3 +72,13 @@ def test_site_to_state_seed_matches_its_schema():
     header = (SCHEMAS / "data" / "hermes.site_to_state.csv").read_text().splitlines()[0]
     fields = json.loads((SCHEMAS / "hermes.site_to_state.json").read_text())
     assert header.split(",") == [f["name"] for f in fields]
+
+
+def test_metro_polygons_seed_is_pinned():
+    """The polygon seed is downloaded, so its URL and checksum must be pinned."""
+    script = (ROOT / "scripts" / "init_project.sh").read_text()
+    url = re.search(r'^METRO_POLYGONS_URL="([^"]+)"', script, re.M)
+    sha = re.search(r'^METRO_POLYGONS_SHA256="([^"]+)"', script, re.M)
+    assert url and url.group(1).startswith("https://github.com/m-lab/hermes/releases/download/")
+    assert url.group(1).endswith("/hermes.metro_polygons_v2.ndjson.gz")
+    assert sha and re.fullmatch(r"[0-9a-f]{64}", sha.group(1))
