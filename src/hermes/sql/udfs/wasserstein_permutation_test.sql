@@ -8,6 +8,13 @@
 --   real false-positive rate of "p < 0.05" 3/51 = 5.9%. With B = 999 (02's setting)
 --   "p < 0.05" means c <= 48, so the size is exactly 49/1000 = 4.9%; resolution 0.001.
 -- Callers cap both samples (see stats_cap() in 02), so memory is bounded.
+-- * Each permutation relabels the pooled, already-sorted values and walks them once,
+--   instead of slicing two new arrays and re-sorting both. The old loop made ~4 arrays
+--   of up to 20k values and 2 comparator sorts per permutation -- ~600 MB of garbage
+--   and ~2,000 sorts per capped group at B = 999 -- and "UDF out of memory" returned
+--   on 2026-12-12/14/15 although every array was capped. Same RNG stream, same swaps,
+--   same summation order, so distance and p are bit-identical to the old loop (frozen
+--   in tests/golden/udf/wasserstein_permutation_test_v1.sql and compared exactly).
 CREATE TEMP FUNCTION wasserstein_permutation_test(sample_a ARRAY<FLOAT64>, sample_b ARRAY<FLOAT64>, num_permutations INT64, seed INT64) RETURNS STRUCT<distance FLOAT64, p_value FLOAT64> LANGUAGE js
 AS
 r"""
@@ -111,11 +118,46 @@ function permutationTest(a, b, numPerms, seed) {
   // Sorting first makes the permutation stream independent of input order.
   const combined = a.slice().sort((x, y) => x - y).concat(b.slice().sort((x, y) => x - y));
   const nA = a.length;
+  const n = combined.length;
+  const nB = n - nA;
+  // Every permutation draws from the same pooled values; only the labels move. Sort
+  // the pool once and keep, for each position of `combined`, its rank in that order.
+  const order = Array.from({ length: n }, (_, k) => k).sort((p, q) => combined[p] - combined[q]);
+  const pooled = new Float64Array(n);
+  const rank = new Int32Array(n);
+  for (let k = 0; k < n; k++) {
+    pooled[k] = combined[order[k]];
+    rank[order[k]] = k;
+  }
+  // idx receives exactly the swaps shuffleInPlace used to apply to `combined`, so
+  // idx[0..nA) are the positions that the old loop's first slice would have held.
+  const idx = new Int32Array(n);
+  for (let k = 0; k < n; k++) idx[k] = k;
+  const inA = new Uint8Array(n);
+  const stepA = 1.0 / nA;
+  const stepB = 1.0 / nB;
   const rng = seededRng(Number(seed));
   let countGe = 0;
   for (let i = 0; i < numPerms; i++) {
-    shuffleInPlace(combined, rng);
-    if (wassersteinDistanceCDF(combined.slice(0, nA), combined.slice(nA)) >= observed) {
+    shuffleInPlace(idx, rng);
+    inA.fill(0);
+    for (let k = 0; k < nA; k++) inA[rank[idx[k]]] = 1;
+    // wassersteinDistanceCDF over the pooled order: ties add zero-width intervals, so
+    // the non-zero terms, and the order they are summed in, are the same.
+    let cdfA = 0.0;
+    let cdfB = 0.0;
+    let dist = 0.0;
+    let prevX = pooled[0];
+    for (let k = 0; k < n; k++) {
+      dist += Math.abs(cdfA - cdfB) * (pooled[k] - prevX);
+      if (inA[k]) {
+        cdfA += stepA;
+      } else {
+        cdfB += stepB;
+      }
+      prevX = pooled[k];
+    }
+    if (dist >= observed) {
       countGe++;
     }
   }
