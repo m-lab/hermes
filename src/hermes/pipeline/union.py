@@ -1577,8 +1577,8 @@ def run_dates(
     detection_granularity = parse_detection_granularity(detection_granularity)
 
     if dry_run:
-        for date in dates:
-            day_str = date.strftime("%Y-%m-%d")
+        for day in dates:
+            day_str = day.strftime("%Y-%m-%d")
             for sql_file in SQL_FILES:
                 logger.info(
                     f"[DRY RUN] Would execute: {sql_file} with DAY={day_str}, "
@@ -1708,9 +1708,9 @@ def run_dates(
 
     # Determine which dates succeeded phase A (eligible for enrichment + phase C)
     successful_dates = []
-    for date, result in zip(dates, results_a, strict=True):
+    for day, result in zip(dates, results_a, strict=True):
         if result.startswith("Success:"):
-            successful_dates.append(date)
+            successful_dates.append(day)
         else:
             logger.info(f"  {result}")
 
